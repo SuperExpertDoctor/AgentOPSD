@@ -250,3 +250,87 @@ class FSDPCheckpointManager(BaseCheckpointManager):
             torch.distributed.barrier()
 
         self.previous_saved_paths.append(local_path)
+
+    def save_adapter_checkpoint(self, local_path: str, global_step: int = 0):
+        """
+        Save optimizer/scheduler/RNG without model shards.
+
+        Used together with adapter-only (e.g. LoRA) checkpoints where the
+        frozen base model does not need to be persisted and the adapter is
+        exported separately by the worker.
+        """
+        if local_path is None:
+            return
+
+        # record the previous global step
+        self.previous_global_step = global_step
+
+        local_path = self.local_mkdir(local_path)
+        torch.distributed.barrier()
+
+        # every rank saves its own optim shard plus lr_scheduler and RNG state;
+        # the model shard is intentionally skipped.
+        state_dict_cfg = ShardedStateDictConfig(offload_to_cpu=True if is_cuda_available else False)
+        optim_cfg = ShardedOptimStateDictConfig(offload_to_cpu=True if is_cuda_available else False)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            with get_fsdp_state_ctx(self.model, StateDictType.SHARDED_STATE_DICT, state_dict_cfg, optim_cfg):
+                optimizer_state_dict = self.optimizer.state_dict() if self.optimizer is not None else None
+                lr_scheduler_state_dict = self.lr_scheduler.state_dict() if self.lr_scheduler is not None else None
+
+                extra_state_dict = {
+                    "lr_scheduler": lr_scheduler_state_dict,
+                    "rng": self.get_rng_state(),
+                }
+                optim_path = os.path.join(local_path, f"optim_world_size_{self.world_size}_rank_{self.rank}.pt")
+                extra_path = os.path.join(local_path, f"extra_state_world_size_{self.world_size}_rank_{self.rank}.pt")
+
+                print(f"[rank-{self.rank}]: Saving optim to {os.path.abspath(optim_path)}")
+                print(f"[rank-{self.rank}]: Saving extra_state to {os.path.abspath(extra_path)}")
+                torch.save(optimizer_state_dict, optim_path)
+                torch.save(extra_state_dict, extra_path)
+
+        torch.distributed.barrier()
+
+        self.previous_saved_paths.append(local_path)
+
+    def load_adapter_checkpoint(self, local_path: str, del_local_after_load: bool = False) -> bool:
+        """
+        Load optimizer/scheduler/RNG saved by ``save_adapter_checkpoint``.
+
+        Returns False when the checkpoint predates adapter-state saving and
+        only contains the exported adapter weights.
+        """
+        remote_optim_path = os.path.join(local_path, f"optim_world_size_{self.world_size}_rank_{self.rank}.pt")
+        remote_extra_state_path = os.path.join(local_path, f"extra_state_world_size_{self.world_size}_rank_{self.rank}.pt")
+        if not os.path.exists(remote_optim_path) or not os.path.exists(remote_extra_state_path):
+            return False
+
+        print(f"[rank-{self.rank}]: Loading from {remote_optim_path} and {remote_extra_state_path}")
+        local_optim_path = copy_to_local(remote_optim_path)
+        local_extra_state_path = copy_to_local(remote_extra_state_path)
+
+        optimizer_state_dict = torch.load(local_optim_path, weights_only=False)
+        extra_state_dict = torch.load(local_extra_state_path, weights_only=False)
+
+        if del_local_after_load:
+            try:
+                os.remove(local_optim_path) if is_non_local(local_optim_path) else None
+                os.remove(local_extra_state_path) if is_non_local(local_extra_state_path) else None
+            except Exception as e:
+                print(f"[rank-{self.rank}]: remove local resume ckpt file after loading failed, exception {e} will be ignored")
+
+        state_dict_cfg = ShardedStateDictConfig(offload_to_cpu=True if is_cuda_available else False)
+        optim_cfg = ShardedOptimStateDictConfig(offload_to_cpu=True if is_cuda_available else False)
+        with get_fsdp_state_ctx(self.model, StateDictType.SHARDED_STATE_DICT, state_dict_cfg, optim_cfg):
+            if self.optimizer is not None:
+                self.optimizer.load_state_dict(optimizer_state_dict)
+        # recover random state
+        if "rng" in extra_state_dict:
+            # 'rng' may not exist for backward compatibility
+            self.load_rng_state(extra_state_dict["rng"])
+
+        lr_scheduler_state_dict = extra_state_dict.get("lr_scheduler")
+        if self.lr_scheduler is not None and lr_scheduler_state_dict is not None:
+            self.lr_scheduler.load_state_dict(lr_scheduler_state_dict)
+        return True

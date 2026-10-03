@@ -246,12 +246,21 @@ class OPSDRayTrainer(RayPPOTrainer):
         if not self.config.trainer.get("adapter_only_checkpoint", False):
             return super()._save_checkpoint()
 
-        actor_path = os.path.join(
+        local_global_step_folder = os.path.join(
             self.config.trainer.default_local_dir,
             f"global_step_{self.global_steps}",
-            "actor",
         )
+        actor_path = os.path.join(local_global_step_folder, "actor")
         self.actor_rollout_wg.save_checkpoint(actor_path, None, self.global_steps, adapter_only=True)
+
+        # dataloader state and the tracker file are still required for
+        # resume_mode=auto/resume_path to pick up adapter-only checkpoints.
+        dataloader_local_path = os.path.join(local_global_step_folder, "data.pt")
+        torch.save(self.train_dataloader.state_dict(), dataloader_local_path)
+
+        local_latest_checkpointed_iteration = os.path.join(self.config.trainer.default_local_dir, "latest_checkpointed_iteration.txt")
+        with open(local_latest_checkpointed_iteration, "w") as f:
+            f.write(str(self.global_steps))
 
     def _get_opsd_mult_lambda(self, step: int) -> float:
         """Linearly decay belief_mult lambda from mult_lambda_init to 0 over

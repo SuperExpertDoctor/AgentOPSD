@@ -218,7 +218,7 @@ class DenseRetriever(BaseRetriever):
     def __init__(self, config):
         super().__init__(config)
         with timed_stage("load_index"):
-            self.index = faiss.read_index(self.index_path)
+            self.index = faiss.read_index(self.index_path, faiss.IO_FLAG_MMAP)
         if config.faiss_gpu:
             co = faiss.GpuMultipleClonerOptions()
             co.useFloat16 = True

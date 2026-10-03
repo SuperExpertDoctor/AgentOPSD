@@ -3,6 +3,13 @@
 set -euo pipefail
 set -x
 
+export OPENBLAS_NUM_THREADS=1
+export OMP_NUM_THREADS=1
+export MKL_NUM_THREADS=1
+export RAY_num_server_call_thread=4
+export TMPDIR="${TMPDIR:-/tmp/agentopsd_tmp}"
+mkdir -p "$TMPDIR"
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 source "${SCRIPT_DIR}/../process_cleanup/agentopsd_process_cleanup.sh"
@@ -16,13 +23,13 @@ if [[ "${1:-}" == "vllm" || "${1:-}" == "sglang" ]]; then
     shift
 fi
 
-ASSET_DATA_DIR="/home/shuixia/users/houguoqiang/code/datasets"
-ASSET_WEIGHTS_DIR="/home/shuixia/users/houguoqiang/code/weights"
+ASSET_DATA_DIR="/root/autodl-fs/datasets"
+ASSET_WEIGHTS_DIR="/root/autodl-fs/cache/weights"
 export ASSET_DATA_DIR ASSET_WEIGHTS_DIR
-export RETRIEVAL_PYTHON="${RETRIEVAL_PYTHON:-/home/shuixia/miniconda3/envs/llm_ft_py310/bin/python}"
+export HF_DATASETS_CACHE="${HF_DATASETS_CACHE:-/root/autodl-fs/cache/huggingface/datasets}"
+export RETRIEVAL_PYTHON="${RETRIEVAL_PYTHON:-$PYTHON_BIN}"
 MODEL_PATH="${ASSET_WEIGHTS_DIR}/Qwen2.5-7B-Instruct"
 
-export WANDB_API_KEY=your_key_here
 export HIGHLIGHT_CONFIGS='<search>:0,0,255;</search>:0,0,255;<information>:255,0,0;</information>:255,0,0'
 
 # AgentOPSD (internal name: opsd) hyperparameters
@@ -34,7 +41,6 @@ skill_all=false
 experiment_name="${AGENTOPSD_METHOD_NAME:-AgentOPSD}_search_${granularity}_lambda${mult_lambda}_skill${skill_all}_7b_lora16"
 OUTPUT_DIR="${AGENTOPSD_REPO_ROOT}/outputs/${experiment_name}"
 export SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR:-${OUTPUT_DIR}/opsd_debug}"
-export WANDB_DIR="${OUTPUT_DIR}"
 
 train_data_size=128
 val_data_size=512
@@ -43,6 +49,7 @@ group_size=8
 TRAIN_DATA="${ASSET_DATA_DIR}/searchR1_processed_direct/train.parquet"
 VAL_DATA="${ASSET_DATA_DIR}/searchR1_processed_direct/test.parquet"
 
+export RETRIEVAL_GPU_ID="${RETRIEVAL_GPU_ID:-1}"
 source "${SCRIPT_DIR}/../search/retriever/training_service.sh"
 agentopsd_search_setup "$@"
 if [[ "${RETRIEVAL_CHECK_ONLY:-0}" == "1" ]]; then
@@ -61,6 +68,8 @@ fi
     data.filter_overlong_prompts=True \
     data.truncation='left' \
     data.return_raw_chat=True \
+    local_assets.data_dir=$ASSET_DATA_DIR \
+    local_assets.weights_dir=$ASSET_WEIGHTS_DIR \
     local_assets.model_path=$MODEL_PATH \
     actor_rollout_ref.model.lora_rank=16 \
     actor_rollout_ref.model.lora_alpha=16 \
@@ -68,22 +77,25 @@ fi
     actor_rollout_ref.actor.optim.lr_warmup_steps_ratio=0.1 \
     actor_rollout_ref.model.use_remove_padding=True \
     actor_rollout_ref.actor.ppo_mini_batch_size=256 \
-    actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=16 \
+    actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=4 \
+    +actor_rollout_ref.actor.fsdp_config.model_dtype=bf16 \
     actor_rollout_ref.actor.use_kl_loss=True \
     actor_rollout_ref.actor.kl_loss_coef=0.001 \
     actor_rollout_ref.actor.kl_loss_type=low_var_kl \
     actor_rollout_ref.model.enable_gradient_checkpointing=True \
     actor_rollout_ref.actor.fsdp_config.param_offload=False \
-    actor_rollout_ref.actor.fsdp_config.optimizer_offload=False \
-    actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=32 \
+    actor_rollout_ref.actor.fsdp_config.optimizer_offload=True \
+    actor_rollout_ref.rollout.log_prob_micro_batch_size_per_gpu=4 \
     actor_rollout_ref.rollout.tensor_model_parallel_size=1 \
     actor_rollout_ref.rollout.name=$ENGINE \
-    actor_rollout_ref.rollout.gpu_memory_utilization=0.85 \
+    actor_rollout_ref.rollout.gpu_memory_utilization=0.55 \
+    actor_rollout_ref.rollout.max_num_batched_tokens=4096 \
+    actor_rollout_ref.rollout.max_num_seqs=64 \
     actor_rollout_ref.rollout.enable_chunked_prefill=False \
-    actor_rollout_ref.rollout.enforce_eager=False \
-    actor_rollout_ref.rollout.free_cache_engine=False \
-    actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=32 \
-    actor_rollout_ref.ref.fsdp_config.param_offload=True \
+    actor_rollout_ref.rollout.enforce_eager=True \
+    actor_rollout_ref.rollout.free_cache_engine=True \
+    actor_rollout_ref.ref.log_prob_micro_batch_size_per_gpu=4 \
+    actor_rollout_ref.ref.fsdp_config.param_offload=False \
     actor_rollout_ref.actor.use_invalid_action_penalty=True \
     actor_rollout_ref.actor.invalid_action_penalty_coef=0.01 \
     algorithm.use_kl_in_reward=False \
@@ -92,7 +104,7 @@ fi
     +algorithm.opsd.mult_lambda=$mult_lambda \
     +algorithm.opsd.granularity=$granularity \
     +algorithm.opsd.signed=true \
-    +algorithm.opsd.skills_dir=skills/search \
+    +algorithm.opsd.skills_dir="${AGENTOPSD_REPO_ROOT}/skills/search" \
     +algorithm.opsd.skill_all=$skill_all \
     env.env_name=search \
     env.seed=0 \
@@ -101,11 +113,13 @@ fi
     env.history_length=4 \
     env.search.search_url="$SEARCH_URL" \
     env.search.max_concurrent_requests=8 \
-    trainer.device=cuda \
+    trainer.device="[0,1]" \
+    ray_init.num_cpus=16 \
     trainer.critic_warmup=0 \
-    trainer.logger="['console','wandb','tensorboard']" \
+    trainer.logger="['console','tensorboard']" \
     +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="/root/tf-logs/search_7b/${experiment_name}" \
-    +ray_init.runtime_env.env_vars.WANDB_DIR="${WANDB_DIR}" \
+    +ray_init.runtime_env.env_vars.RAY_num_server_call_thread=4 \
+    +ray_init.runtime_env.env_vars.TMPDIR="$TMPDIR" \
     +ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG="${SAVE_CGTD_DEBUG:-0}" \
     +ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR}" \
     trainer.project_name='verl_agent_search' \

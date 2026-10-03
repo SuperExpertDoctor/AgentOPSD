@@ -788,6 +788,10 @@ class ActorRolloutRefWorker(Worker):
             if not adapter_only:
                 self.checkpoint_manager.save_checkpoint(local_path=local_path, hdfs_path=hdfs_path, global_step=global_step, max_ckpt_to_keep=max_ckpt_to_keep)
                 dist.barrier()
+            else:
+                # keep adapter-only checkpoints resumable: optimizer, lr
+                # scheduler and RNG are still needed to continue training.
+                self.checkpoint_manager.save_adapter_checkpoint(local_path=local_path, global_step=global_step)
 
             if self._is_lora and isinstance(self.actor_module, PeftModel):
                 lora_save_path = os.path.join(local_path, "lora_adapter")
@@ -836,13 +840,61 @@ class ActorRolloutRefWorker(Worker):
         if self._is_offload_param:
             load_fsdp_model_to_gpu(self.actor_module_fsdp)
 
-        self.checkpoint_manager.load_checkpoint(local_path=local_path, hdfs_path=hdfs_path, del_local_after_load=del_local_after_load)
+        # Adapter-only checkpoints contain lora_adapter/ instead of FSDP model
+        # shards; restore them through the PEFT adapter path.
+        adapter_dir = os.path.join(local_path, "lora_adapter")
+        model_shard_path = os.path.join(local_path, f"model_world_size_{dist.get_world_size()}_rank_{dist.get_rank()}.pt")
+        if self._is_lora and os.path.isdir(adapter_dir) and not os.path.exists(model_shard_path):
+            self._load_adapter_checkpoint(local_path, del_local_after_load=del_local_after_load)
+        else:
+            self.checkpoint_manager.load_checkpoint(local_path=local_path, hdfs_path=hdfs_path, del_local_after_load=del_local_after_load)
 
         if self._is_offload_param:
             offload_fsdp_model_to_cpu(self.actor_module_fsdp)
 
         if self._is_offload_optimizer:
             offload_fsdp_optimizer(self.actor_optimizer)
+
+    def _load_adapter_checkpoint(self, local_path, del_local_after_load=False):
+        from peft.utils.save_and_load import set_peft_model_state_dict
+        from safetensors.torch import load_file
+
+        if not isinstance(self.actor_module, PeftModel):
+            raise ValueError("Adapter checkpoint requires a PEFT LoRA actor")
+
+        adapter_path = os.path.join(local_path, "lora_adapter", "adapter_model.safetensors")
+        adapter_state_dict = load_file(adapter_path)
+        if isinstance(self.actor_module_fsdp, FSDP):
+            # Inverse of layered_summon_lora_params: every rank materializes the
+            # full parameter of each LoRA FSDP unit, writes the same exported
+            # adapter value into it, and the consistent copies are written back
+            # to each rank's own shard when the context exits.
+            missing = set(adapter_state_dict)
+            with torch.no_grad():
+                for module_name, module in self.actor_module_fsdp.named_modules():
+                    if not isinstance(module, FSDP) or not any(part.startswith("lora_") for part in module_name.split(".")):
+                        continue
+                    with FSDP.summon_full_params(module, writeback=True):
+                        for param_name, param in module.named_parameters():
+                            full_name = f"{module_name}.{param_name}"
+                            peft_key = ".".join(
+                                part for part in full_name.split(".") if part != "_fsdp_wrapped_module"
+                            ).replace(".default.", ".")
+                            tensor = adapter_state_dict.get(peft_key)
+                            if tensor is None:
+                                raise KeyError(f"adapter checkpoint is missing weight for {full_name}")
+                            param.copy_(tensor.to(param.dtype))
+                            missing.discard(peft_key)
+            if missing:
+                print(f"[rank-{dist.get_rank()}]: {len(missing)} adapter weights not mapped to FSDP units: {sorted(missing)[:3]}")
+        else:
+            set_peft_model_state_dict(self.actor_module, adapter_state_dict)
+        if dist.get_rank() == 0:
+            print(f"[rank-{dist.get_rank()}]: Loaded LoRA adapter weights from {adapter_path}")
+
+        resumed = self.checkpoint_manager.load_adapter_checkpoint(local_path, del_local_after_load=del_local_after_load)
+        if not resumed:
+            print(f"[rank-{dist.get_rank()}]: No optimizer/scheduler state in {local_path}, resuming adapter weights only")
 
 
 class CriticWorker(Worker):

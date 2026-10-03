@@ -151,6 +151,10 @@ def test_alfworld_3b_limits_threads_and_validation_workers(tmp_path):
     assert "MKL_NUM_THREADS=1" in launch_args
     assert "data.val_batch_size=16" in launch_args
     assert "ray_init.num_cpus=20" in launch_args
+    assert "env.resources_per_worker.num_cpus=0.2" in launch_args
+    assert "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=16" in launch_args
+    assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.96" in launch_args
+    assert "+ray_init.object_store_memory=8589934592" in launch_args
     assert "val_data_size=128" in (SCRIPT_DIR / "run_alfworld_3b.sh").read_text()
 
 

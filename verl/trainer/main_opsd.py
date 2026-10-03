@@ -57,7 +57,12 @@ def run_opsd(config) -> None:
 
             runtime_env = OmegaConf.merge(default_runtime_env, runtime_env_kwargs)
             runtime_env = OmegaConf.to_container(runtime_env, resolve=True)
-            runtime_env.setdefault("env_vars", {})[RUN_ID_ENV] = os.environ[RUN_ID_ENV]
+            runtime_env["env_vars"] = {
+                key: str(value)
+                for key, value in runtime_env.get("env_vars", {}).items()
+                if value is not None
+            }
+            runtime_env["env_vars"][RUN_ID_ENV] = os.environ[RUN_ID_ENV]
             ray_init_kwargs = OmegaConf.to_container(
                 OmegaConf.create({**ray_init_kwargs, "runtime_env": runtime_env}),
                 resolve=True,

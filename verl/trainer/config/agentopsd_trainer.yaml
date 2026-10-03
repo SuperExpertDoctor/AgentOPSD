@@ -12,8 +12,8 @@ trainer:
 
 # Local assets prepared by download/download_agentopsd_assets.py.
 local_assets:
-  data_dir: /home/shuixia/users/houguoqiang/code/datasets
-  weights_dir: /home/shuixia/users/houguoqiang/code/weights
+  data_dir: /root/autodl-fs/datasets
+  weights_dir: /root/autodl-fs/cache/weights
   model_path: ${local_assets.weights_dir}/Qwen2.5-7B-Instruct
   retriever_model: ${local_assets.weights_dir}/e5-base-v2
   text_train_file: ${local_assets.data_dir}/verl-agent/text/train.parquet

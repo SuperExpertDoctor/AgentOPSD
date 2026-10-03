@@ -12,7 +12,10 @@ asset_weights_dir="${ASSET_WEIGHTS_DIR:-/root/autodl-fs/cache/weights}"
 python_bin="${PYTHON_BIN:-python3}"
 save_path="$asset_data_dir/searchR1"
 
-index_file=$save_path/e5_Flat.index
+index_file=$save_path/e5_IVFSQ8.index
+if [[ ! -f "$index_file" ]]; then
+    index_file=$save_path/e5_Flat.index
+fi
 corpus_file=$save_path/wiki-18.jsonl
 retriever_name=e5
 retriever_path="$asset_weights_dir/e5-base-v2"
