@@ -37,7 +37,7 @@ granularity="${GRANULARITY:-turn}"
 skill_all="${SKILL_ALL:-false}"
 
 experiment_name="${AGENTOPSD_METHOD_NAME:-AgentOPSD}_alfworld_gpu1_${granularity}_lora${lora_rank}"
-OUTPUT_DIR="${AGENTOPSD_REPO_ROOT}/outputs/${experiment_name}"
+OUTPUT_DIR="${AGENTOPSD_OUTPUT_DIR:-${AGENTOPSD_OUTPUT_ROOT:-/root/autodl-tmp/agentopsd_outputs}/${experiment_name}}"
 export SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR:-${OUTPUT_DIR}/opsd_debug}"
 
 if [[ ! -f "$TRAIN_DATA" || ! -f "$VAL_DATA" ]]; then

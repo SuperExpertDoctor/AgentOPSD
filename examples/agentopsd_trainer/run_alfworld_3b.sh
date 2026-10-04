@@ -46,7 +46,7 @@ val_data_size=128
 val_batch_size=16
 group_size=4
 experiment_name="${AGENTOPSD_METHOD_NAME:-AgentOPSD}_alfworld_${granularity}_lambda${mult_lambda}_skill${skill_all}_3b_lora16"
-OUTPUT_DIR="${AGENTOPSD_REPO_ROOT}/outputs/${experiment_name}"
+OUTPUT_DIR="${AGENTOPSD_OUTPUT_DIR:-${AGENTOPSD_OUTPUT_ROOT:-/root/autodl-tmp/agentopsd_outputs}/${experiment_name}}"
 export SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR:-${OUTPUT_DIR}/opsd_debug}"
 export ALFWORLD_DATA="${ASSET_DATA_DIR}/alfworld"
 
