@@ -135,7 +135,7 @@ fi
     trainer.default_local_dir="${OUTPUT_DIR}/checkpoints" \
     +trainer.adapter_only_checkpoint=true \
     trainer.save_freq=50 \
-    trainer.resume_mode=disable \
+    trainer.resume_mode=auto \
     trainer.test_freq=150 \
     trainer.total_training_steps=150 \
     trainer.val_before_train=False "$@"
