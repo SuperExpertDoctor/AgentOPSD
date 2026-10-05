@@ -7,7 +7,7 @@ export OPENBLAS_NUM_THREADS=1
 export OMP_NUM_THREADS=1
 export MKL_NUM_THREADS=1
 export RAY_num_server_call_thread=4
-export TMPDIR="${TMPDIR:-/tmp/agentopsd_tmp}"
+export TMPDIR="${AGENTOPSD_TMPDIR:-/root/autodl-tmp/tmp}"
 mkdir -p "$TMPDIR"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"

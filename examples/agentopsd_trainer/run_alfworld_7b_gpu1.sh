@@ -3,6 +3,9 @@
 set -euo pipefail
 set -x
 
+export TMPDIR="${AGENTOPSD_TMPDIR:-/root/autodl-tmp/tmp}"
+mkdir -p "$TMPDIR"
+
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 source "${SCRIPT_DIR}/../process_cleanup/agentopsd_process_cleanup.sh"
