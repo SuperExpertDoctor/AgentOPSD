@@ -39,8 +39,7 @@ granularity=token
 skill_all=false
 
 experiment_name="${AGENTOPSD_METHOD_NAME:-AgentOPSD}_search_${granularity}_lambda${mult_lambda}_skill${skill_all}_3b_lora16"
-OUTPUT_DIR="${AGENTOPSD_OUTPUT_DIR:-${AGENTOPSD_OUTPUT_ROOT:-/root/autodl-tmp/agentopsd_outputs}/${experiment_name}}"
-export SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR:-${OUTPUT_DIR}/opsd_debug}"
+source "${SCRIPT_DIR}/runtime_outputs.sh"
 
 train_data_size=128
 val_data_size=512
@@ -63,7 +62,7 @@ if [[ "${RETRIEVAL_CHECK_ONLY:-0}" == "1" ]]; then
 fi
 
 "$PYTHON_BIN" -m verl.trainer.main_opsd \
-    hydra.run.dir="${OUTPUT_DIR}/hydra/${AGENTOPSD_RUN_ID}" \
+    hydra.run.dir="${OUTPUT_DIR}/hydra" \
     algorithm.adv_estimator=grpo \
     data.train_files=$TRAIN_DATA \
     data.val_files=$VAL_DATA \
@@ -123,7 +122,8 @@ fi
     ray_init.num_cpus=16 \
     trainer.critic_warmup=0 \
     trainer.logger="['console','tensorboard']" \
-    +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="/root/tf-logs/search_3b/${experiment_name}" \
+    +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="${TENSORBOARD_DIR}" \
+    +ray_init.runtime_env.env_vars.WANDB_DIR="${WANDB_DIR}" \
     +ray_init.runtime_env.env_vars.RAY_num_server_call_thread=4 \
     +ray_init.runtime_env.env_vars.TMPDIR="$TMPDIR" \
     +ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG="${SAVE_CGTD_DEBUG:-0}" \

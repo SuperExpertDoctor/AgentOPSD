@@ -195,10 +195,16 @@ class ClearMLLogger:
 class _TensorboardAdapter:
     def __init__(self):
         import os
+        from datetime import datetime
 
         from torch.utils.tensorboard import SummaryWriter
 
-        tensorboard_dir = os.environ.get("TENSORBOARD_DIR", "tensorboard_log")
+        tensorboard_dir = os.environ.get("TENSORBOARD_DIR")
+        if tensorboard_dir is None:
+            run_dir = os.environ.get("AGENTOPSD_OUTPUT_DIR")
+            if run_dir is None:
+                run_dir = Path("outputs") / datetime.now().strftime("%Y-%m-%d_%H-%M-%S-%f")
+            tensorboard_dir = str(Path(run_dir) / "tensorboard")
         os.makedirs(tensorboard_dir, exist_ok=True)
         print(f"Saving tensorboard log to {tensorboard_dir}.")
         self.writer = SummaryWriter(tensorboard_dir)

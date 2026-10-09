@@ -1,5 +1,6 @@
 """Register, start and verify the local retrieval dependency before training."""
 import argparse
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -109,7 +110,13 @@ def start(args):
     if owner_identity[0] != os.getuid():
         raise RuntimeError('retrieval owner must belong to this Linux user')
     pid_file = str(Path(args.state_file).with_name('service.json'))
-    log = ROOT / f'retrieval_{args.owner_pid}_{Path(args.state_file).parent.name}.log'
+    output_dir = args.output_dir or os.environ.get('AGENTOPSD_OUTPUT_DIR')
+    if output_dir is None:
+        output_dir = ROOT / 'outputs' / datetime.now().strftime('%Y-%m-%d_%H-%M-%S-%f') / 'retrieval'
+    output_dir = Path(output_dir).resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
+    log = output_dir / 'retrieval.log'
+    print(f'[retrieval] Log: {log}', flush=True)
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(args.gpu), RETRIEVAL_OWNER_PID=str(args.owner_pid),
                RETRIEVAL_OWNER_START_TIME=str(owner_identity[1]),
                RETRIEVAL_SERVICE_PID_FILE=pid_file, RETRIEVAL_STOP_OWNER_ON_FAILURE='1',
@@ -151,6 +158,7 @@ def main():
     parser.add_argument('action',choices=['start','stop'])
     parser.add_argument('--state-file',required=True)
     parser.add_argument('--owner-pid',type=int)
+    parser.add_argument('--output-dir',type=Path)
     parser.add_argument('--url',default='http://127.0.0.1:8081/retrieve')
     parser.add_argument('--gpu',type=int,default=6)
     parser.add_argument('--timeout',type=float,default=1200)

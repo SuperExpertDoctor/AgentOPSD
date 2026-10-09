@@ -40,8 +40,7 @@ granularity="${GRANULARITY:-turn}"
 skill_all="${SKILL_ALL:-false}"
 
 experiment_name="${AGENTOPSD_METHOD_NAME:-AgentOPSD}_alfworld_gpu1_${granularity}_lora${lora_rank}"
-OUTPUT_DIR="${AGENTOPSD_OUTPUT_DIR:-${AGENTOPSD_OUTPUT_ROOT:-/root/autodl-tmp/agentopsd_outputs}/${experiment_name}}"
-export SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR:-${OUTPUT_DIR}/opsd_debug}"
+source "${SCRIPT_DIR}/runtime_outputs.sh"
 
 if [[ ! -f "$TRAIN_DATA" || ! -f "$VAL_DATA" ]]; then
     "$PYTHON_BIN" -m examples.data_preprocess.prepare \
@@ -52,7 +51,7 @@ if [[ ! -f "$TRAIN_DATA" || ! -f "$VAL_DATA" ]]; then
 fi
 
 "$PYTHON_BIN" -m verl.trainer.main_opsd \
-    hydra.run.dir="${OUTPUT_DIR}/hydra/${AGENTOPSD_RUN_ID}" \
+    hydra.run.dir="${OUTPUT_DIR}/hydra" \
     algorithm.adv_estimator=grpo \
     data.train_files="$TRAIN_DATA" \
     data.val_files="$VAL_DATA" \
@@ -110,7 +109,8 @@ fi
     trainer.nnodes=1 \
     trainer.critic_warmup=0 \
     trainer.logger="['console','tensorboard']" \
-    +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="/root/tf-logs/alfworld_7b/${experiment_name}" \
+    +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="${TENSORBOARD_DIR}" \
+    +ray_init.runtime_env.env_vars.WANDB_DIR="${WANDB_DIR}" \
     +ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG="${SAVE_CGTD_DEBUG:-0}" \
     +ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR}" \
     trainer.project_name=verl_agent_alfworld \

@@ -14,6 +14,7 @@ agentopsd_search_setup() {
     export AGENTOPSD_RETRIEVAL_HELPER AGENTOPSD_RETRIEVAL_STATE
     "${PYTHON_BIN:-python3}" "$AGENTOPSD_RETRIEVAL_HELPER" start \
         --owner-pid "$$" --state-file "$AGENTOPSD_RETRIEVAL_STATE" \
+        --output-dir "$OUTPUT_DIR" \
         --url "$SEARCH_URL" --gpu "${RETRIEVAL_GPU_ID:-6}" \
         --timeout "${RETRIEVAL_STARTUP_TIMEOUT:-1200}"
 }

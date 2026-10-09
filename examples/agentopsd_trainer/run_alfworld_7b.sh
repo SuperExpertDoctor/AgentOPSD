@@ -37,8 +37,7 @@ train_data_size=16
 val_data_size=32
 group_size=4
 experiment_name="${AGENTOPSD_METHOD_NAME:-AgentOPSD}_alfworld_${granularity}_lambda${mult_lambda}_skill${skill_all}_7b_lora16"
-OUTPUT_DIR="${AGENTOPSD_OUTPUT_DIR:-${AGENTOPSD_OUTPUT_ROOT:-/root/autodl-tmp/agentopsd_outputs}/${experiment_name}}"
-export SAVE_CGTD_DEBUG_DIR="${SAVE_CGTD_DEBUG_DIR:-${OUTPUT_DIR}/opsd_debug}"
+source "${SCRIPT_DIR}/runtime_outputs.sh"
 export ALFWORLD_DATA="${ASSET_DATA_DIR}/alfworld"
 
 if [[ ! -f "$TRAIN_DATA" || ! -f "$VAL_DATA" ]]; then
@@ -50,7 +49,7 @@ if [[ ! -f "$TRAIN_DATA" || ! -f "$VAL_DATA" ]]; then
 fi
 
 "$PYTHON_BIN" -m verl.trainer.main_opsd \
-    hydra.run.dir="${OUTPUT_DIR}/hydra/${AGENTOPSD_RUN_ID}" \
+    hydra.run.dir="${OUTPUT_DIR}/hydra" \
     algorithm.adv_estimator=grpo \
     data.train_files=$TRAIN_DATA \
     data.val_files=$VAL_DATA \
@@ -111,7 +110,8 @@ fi
     +ray_init.object_store_memory=8589934592 \
     trainer.critic_warmup=0 \
     trainer.logger="['console','tensorboard']" \
-    +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="/root/tf-logs/alfworld_7b/${experiment_name}" \
+    +ray_init.runtime_env.env_vars.TENSORBOARD_DIR="${TENSORBOARD_DIR}" \
+    +ray_init.runtime_env.env_vars.WANDB_DIR="${WANDB_DIR}" \
     +ray_init.runtime_env.env_vars.RAY_num_server_call_thread=4 \
     +ray_init.runtime_env.env_vars.VLLM_LOGGING_LEVEL=INFO \
     +ray_init.runtime_env.env_vars.PYTHONFAULTHANDLER=1 \

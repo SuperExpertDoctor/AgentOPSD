@@ -40,6 +40,12 @@ It terminates the service's dedicated process group and escalates after five
 seconds if needed. If the retrieval process exits unexpectedly, it interrupts
 the foreground training driver and signals the launcher to run cleanup.
 
+Managed service output is saved to
+`outputs/{date-time}/{experiment_name}/retrieval.log` alongside training artifacts.
+The startup helper prints the log path before starting the service. Its
+`--output-dir` option, or `AGENTOPSD_OUTPUT_DIR`, selects an explicit run directory;
+without either, it creates `outputs/{date-time}/retrieval/retrieval.log`.
+
 For a separately managed service, `retrieval_launch.sh` requires
 `RETRIEVAL_OWNER_PID`, `RETRIEVAL_OWNER_START_TIME`, and
 `RETRIEVAL_SERVICE_PID_FILE`. Do not bind it to an

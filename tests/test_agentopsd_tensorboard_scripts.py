@@ -5,25 +5,32 @@ from pathlib import Path
 import pytest
 import yaml
 
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_DIR = REPO_ROOT / "examples/agentopsd_trainer"
 
 
+@pytest.fixture(autouse=True)
+def isolated_runtime_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTOPSD_TMPDIR", str(tmp_path / "tmp"))
+    monkeypatch.setenv("AGENTOPSD_OUTPUT_ROOT", str(tmp_path / "outputs"))
+    for name in ("AGENTOPSD_OUTPUT_DIR", "TENSORBOARD_DIR", "WANDB_DIR", "SAVE_CGTD_DEBUG_DIR"):
+        monkeypatch.delenv(name, raising=False)
+
+
 @pytest.mark.parametrize(
-    ("script_name", "log_group", "experiment", "expected_backends"),
+    ("script_name", "experiment"),
     [
-        ("run_alfworld_3b.sh", "alfworld_3b", "AgentOPSD_alfworld_turn_lambda0.5_skillfalse_3b_lora16", ["console", "tensorboard"]),
-        ("run_alfworld_7b.sh", "alfworld_7b", "AgentOPSD_alfworld_turn_lambda0.5_skillfalse_7b_lora16", ["console", "wandb", "tensorboard"]),
-        ("run_alfworld_7b_gpu1.sh", "alfworld_7b", "AgentOPSD_alfworld_gpu1_turn_lora16", ["console", "tensorboard"]),
-        ("run_search_3b.sh", "search_3b", "AgentOPSD_search_token_lambda0.5_skillfalse_3b_lora16", ["console", "tensorboard"]),
-        ("run_search_7b.sh", "search_7b", "AgentOPSD_search_token_lambda0.5_skillfalse_7b_lora16", ["console", "wandb", "tensorboard"]),
-        ("run_webshop_3b.sh", "webshop_3b", "AgentOPSD_webshop_token_lambda0.5_skillfalse_3b_lora16", ["console", "tensorboard"]),
-        ("run_webshop_7b.sh", "webshop_7b", "AgentOPSD_webshop_token_lambda0.5_skillfalse_7b_lora16", ["console", "wandb", "tensorboard"]),
+        ("run_alfworld_3b.sh", "AgentOPSD_alfworld_turn_lambda0.5_skillfalse_3b_lora16"),
+        ("run_alfworld_7b.sh", "AgentOPSD_alfworld_turn_lambda0.5_skillfalse_7b_lora16"),
+        ("run_alfworld_7b_gpu1.sh", "AgentOPSD_alfworld_gpu1_turn_lora16"),
+        ("run_search_3b.sh", "AgentOPSD_search_token_lambda0.5_skillfalse_3b_lora16"),
+        ("run_search_7b.sh", "AgentOPSD_search_token_lambda0.5_skillfalse_7b_lora16"),
+        ("run_webshop_3b.sh", "AgentOPSD_webshop_token_lambda0.5_skillfalse_3b_lora16"),
+        ("run_webshop_7b.sh", "AgentOPSD_webshop_token_lambda0.5_skillfalse_7b_lora16"),
     ],
 )
 def test_launch_scripts_pass_tensorboard_backend_and_log_dir(
-    tmp_path, script_name, log_group, experiment, expected_backends
+    tmp_path, script_name, experiment
 ):
     # Capture the launch arguments without running preprocessing or training.
     python_stub = tmp_path / "python3"
@@ -43,29 +50,26 @@ def test_launch_scripts_pass_tensorboard_backend_and_log_dir(
     launch_args = result.stdout.splitlines()
     assert launch_args[:2] == ["-m", "verl.trainer.main_opsd"]
     logger_arg = next(arg for arg in launch_args if arg.startswith("trainer.logger="))
-    assert yaml.safe_load(logger_arg.partition("=")[2]) == expected_backends
-    assert (
-        f"+ray_init.runtime_env.env_vars.TENSORBOARD_DIR=/root/tf-logs/{log_group}/{experiment}"
-        in launch_args
-    )
+    assert yaml.safe_load(logger_arg.partition("=")[2]) == ["console", "tensorboard"]
+    checkpoint_arg = next(arg for arg in launch_args if arg.startswith("trainer.default_local_dir="))
+    output_dir = Path(checkpoint_arg.partition("=")[2]).parent
+    assert output_dir.name == experiment
+    assert output_dir.parent.parent == tmp_path / "outputs"
+    assert f"+ray_init.runtime_env.env_vars.TENSORBOARD_DIR={output_dir / 'tensorboard'}" in launch_args
     assert "actor_rollout_ref.model.lora_rank=16" in launch_args
     assert "actor_rollout_ref.model.lora_alpha=16" in launch_args
     assert "+trainer.adapter_only_checkpoint=true" in launch_args
     assert "trainer.save_freq=50" in launch_args
-    assert "trainer.resume_mode=disable" in launch_args
-    assert f"trainer.default_local_dir={REPO_ROOT / 'outputs' / experiment / 'checkpoints'}" in launch_args
-    assert any(
-        arg.startswith(f"hydra.run.dir={REPO_ROOT / 'outputs' / experiment / 'hydra'}/")
-        for arg in launch_args
-    )
-    if "wandb" in expected_backends:
-        assert f"+ray_init.runtime_env.env_vars.WANDB_DIR={REPO_ROOT / 'outputs' / experiment}" in launch_args
+    resume_mode = "disable" if script_name == "run_alfworld_7b_gpu1.sh" else "auto"
+    assert f"trainer.resume_mode={resume_mode}" in launch_args
+    assert f"hydra.run.dir={output_dir / 'hydra'}" in launch_args
+    assert f"+ray_init.runtime_env.env_vars.WANDB_DIR={output_dir}" in launch_args
     if script_name.endswith("_3b.sh"):
         assert "trainer.device=[0,1]" in launch_args
         assert "local_assets.data_dir=/root/autodl-fs/datasets" in launch_args
         assert "local_assets.weights_dir=/root/autodl-fs/cache/weights" in launch_args
         assert "local_assets.model_path=/root/autodl-fs/cache/weights/Qwen2.5-3B-Instruct" in launch_args
-        expected_cpus = 20 if script_name == "run_alfworld_3b.sh" else 16
+        expected_cpus = {"run_alfworld_3b.sh": 20, "run_search_3b.sh": 16, "run_webshop_3b.sh": 24}[script_name]
         assert f"ray_init.num_cpus={expected_cpus}" in launch_args
 
 
@@ -110,16 +114,17 @@ def test_alfworld_3b_checkpoint_and_debug_paths_use_repo_outputs(tmp_path):
         text=True,
         check=True,
     )
-    output_dir = REPO_ROOT / "outputs/AgentOPSD_alfworld_turn_lambda0.5_skillfalse_3b_lora16"
     launch_args = result.stdout.splitlines()
+    output_dir = Path(next(arg.partition("=")[2] for arg in launch_args if arg.startswith("trainer.default_local_dir="))).parent
+    assert output_dir.name == "AgentOPSD_alfworld_turn_lambda0.5_skillfalse_3b_lora16"
+    assert output_dir.parent.parent == tmp_path / "outputs"
     assert f"trainer.default_local_dir={output_dir / 'checkpoints'}" in launch_args
     assert "+trainer.adapter_only_checkpoint=true" in launch_args
     assert f"SAVE_CGTD_DEBUG_DIR={output_dir / 'opsd_debug'}" in launch_args
     assert f"+ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG_DIR={output_dir / 'opsd_debug'}" in launch_args
     assert "+ray_init.runtime_env.env_vars.SAVE_CGTD_DEBUG=0" in launch_args
     assert (
-        "+ray_init.runtime_env.env_vars.TENSORBOARD_DIR="
-        "/root/tf-logs/alfworld_3b/AgentOPSD_alfworld_turn_lambda0.5_skillfalse_3b_lora16"
+        f"+ray_init.runtime_env.env_vars.TENSORBOARD_DIR={output_dir / 'tensorboard'}"
     ) in launch_args
 
 

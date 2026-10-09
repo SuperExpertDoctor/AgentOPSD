@@ -122,7 +122,9 @@ python examples/search/searchr1_download.py --local_dir $local_dir
 cat $local_dir/part_* > $local_dir/e5_Flat.index
 gzip -d $local_dir/wiki-18.jsonl.gz
 
-bash examples/search/retriever/retrieval_launch.sh > retrieval_server.log
+retrieval_output="outputs/$(date +%Y-%m-%d_%H-%M-%S-%N)/retrieval"
+mkdir -p "$retrieval_output"
+bash examples/search/retriever/retrieval_launch.sh > "$retrieval_output/retrieval.log" 2>&1
 ```
 
 ## 🚀 Training
@@ -136,6 +138,17 @@ bash examples/agentopsd_trainer/run_alfworld_7b.sh
 bash examples/agentopsd_trainer/run_search_3b.sh
 bash examples/agentopsd_trainer/run_webshop_3b.sh
 ```
+
+Each AgentOPSD launch writes runtime artifacts to
+`outputs/{date-time}/{experiment_name}/`: `hydra/` contains the training log and
+resolved configuration, `tensorboard/` contains metrics, `retrieval.log` contains
+managed search service output, and `opsd_debug/` and `checkpoints/` contain debug
+dumps and model checkpoints. WandB files also use this run directory when enabled.
+The timestamp includes subsecond precision to keep separate launches isolated.
+Set `AGENTOPSD_OUTPUT_ROOT` to change the output base, or `AGENTOPSD_OUTPUT_DIR`
+to reuse an exact run directory (including for checkpoint resume). Individual
+paths can be overridden with `TENSORBOARD_DIR`, `WANDB_DIR`, and `SAVE_CGTD_DEBUG_DIR`.
+View metrics with `tensorboard --logdir outputs`.
 
 Select training GPUs only with the `trainer.device` hyperparameter. Pass an
 explicit list to bind exact physical GPU IDs:

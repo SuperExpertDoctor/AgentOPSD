@@ -135,3 +135,4 @@ data/
 .worktrees/
 
 tensorboard_log/
+tf-logs/
