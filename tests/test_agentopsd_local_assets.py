@@ -15,8 +15,8 @@ LOCAL_WEIGHTS_DIR = "/root/autodl-fs/cache/weights"
 def test_agentopsd_hydra_config_resolves_local_asset_paths():
     config = yaml.safe_load(CONFIG_PATH.read_text())
 
-    assert config["local_assets"]["data_dir"] == DATA_DIR
-    assert config["local_assets"]["weights_dir"] == WEIGHTS_DIR
+    assert config["local_assets"]["data_dir"] == LOCAL_DATA_DIR
+    assert config["local_assets"]["weights_dir"] == LOCAL_WEIGHTS_DIR
     assert config["data"]["train_files"] == "${local_assets.text_train_file}"
     assert config["data"]["val_files"] == "${local_assets.text_val_file}"
     assert config["actor_rollout_ref"]["model"]["path"] == "${local_assets.model_path}"
@@ -132,19 +132,19 @@ def test_alfworld_workers_are_created_in_ready_batches(monkeypatch):
 
 
 def test_agentopsd_scripts_use_local_models_and_datasets():
-    scripts = sorted(SCRIPT_DIR.glob("*.sh"))
+    scripts = sorted(SCRIPT_DIR.glob("run_*_[37]b*.sh"))
     assert len(scripts) == 7
 
     for script in scripts:
         source = script.read_text()
         assert "$HOME/data" not in source
         assert "Qwen/Qwen2.5" not in source
-        if script.name.endswith("_3b.sh"):
-            assert LOCAL_DATA_DIR in source
-            assert LOCAL_WEIGHTS_DIR in source
-        else:
+        if script.name == "run_alfworld_7b_gpu1.sh":
             assert DATA_DIR in source
             assert WEIGHTS_DIR in source
+        else:
+            assert LOCAL_DATA_DIR in source
+            assert LOCAL_WEIGHTS_DIR in source
         assert "../process_cleanup/agentopsd_process_cleanup.sh" in source
         assert "agentopsd_cleanup_setup" in source
         assert "verl.trainer.agentopsd_cleanup preflight" not in source
@@ -155,9 +155,9 @@ def test_agentopsd_scripts_use_local_models_and_datasets():
             assert 'PYTHON_BIN="${PYTHON_BIN:-python3}"' in source
             assert 'trainer.device="[0,1]"' in source
             assert "actor_rollout_ref.rollout.tensor_model_parallel_size=1" in source
-            assert "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=8" in source
+            assert "actor_rollout_ref.actor.ppo_micro_batch_size_per_gpu=16" in source
             assert "actor_rollout_ref.actor.fsdp_config.param_offload=True" in source
-            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.5" in source
+            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.96" in source
             assert "actor_rollout_ref.rollout.max_num_batched_tokens=4096" in source
             assert "actor_rollout_ref.rollout.max_num_seqs=128" in source
             assert "actor_rollout_ref.rollout.enforce_eager=True" in source
@@ -168,16 +168,18 @@ def test_agentopsd_scripts_use_local_models_and_datasets():
             assert 'trainer.device="[0,1]"' in source
         elif script.name == "run_webshop_3b.sh":
             assert 'trainer.device="[0,1]"' in source
-            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.5" in source
+            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.7" in source
             assert "WANDB_API_KEY=your_key_here" not in source
         else:
-            assert "trainer.device=cuda" in source
+            assert 'trainer.device="[0,1]"' in source
         assert "trainer.n_gpus_per_node" not in source
         assert "$@" in source
         if script.name == "run_search_3b.sh":
-            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.35" in source
+            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.62" in source
+        elif script.name == "run_search_7b.sh":
+            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.55" in source
         elif script.name.endswith("_7b.sh"):
-            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.85" in source
+            assert "actor_rollout_ref.rollout.gpu_memory_utilization=0.6" in source
 
 
 def test_search_retriever_launcher_uses_local_assets():

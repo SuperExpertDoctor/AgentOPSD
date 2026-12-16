@@ -203,7 +203,8 @@ def init_search_engine(num_products=None):
         indexes = 'indexes'
     else:
         raise NotImplementedError(f'num_products being {num_products} is not supported yet.')
-    search_engine = LuceneSearcher(os.path.join(BASE_DIR, f'../search_engine/{indexes}'))
+    index_dir = os.environ.get("WEBSHOP_INDEX_DIR") or os.path.join(BASE_DIR, "../search_engine", indexes)
+    search_engine = LuceneSearcher(index_dir)
     return search_engine
 
 

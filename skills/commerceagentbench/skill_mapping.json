@@ -1,0 +1,19 @@
+{
+  "skill_files": {
+    "general_skills": "general_skills.md",
+    "audit": "audit.md",
+    "planning": "planning.md"
+  },
+  "task_to_skill": {
+    "discrepancy-audit": "audit",
+    "order-reconciliation": "audit",
+    "bid-optimization": "planning",
+    "promo-plan": "planning"
+  },
+  "task_keywords": {
+    "discrepancy-audit": ["discrepancy-audit", "discrepancy_audit.json"],
+    "order-reconciliation": ["order-reconciliation", "unified_orders.csv"],
+    "bid-optimization": ["bid-optimization", "bid_plan.csv"],
+    "promo-plan": ["promo-plan", "promotion_plan.json"]
+  }
+}

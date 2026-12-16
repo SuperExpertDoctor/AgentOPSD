@@ -18,6 +18,8 @@ The main entry point to run the PPO algorithm
 import logging
 import os
 import warnings
+from contextlib import nullcontext
+from copy import copy
 from typing import Union
 
 import psutil
@@ -60,15 +62,10 @@ from verl.workers.sharding_manager.fsdp_ulysses import FSDPUlyssesShardingManage
 from verl.utils.device import get_device_name, get_torch_device, is_cuda_available, is_npu_available
 
 
-from peft import LoraConfig, TaskType, get_peft_model
-from codetiming import Timer
-
 import torch.distributed as dist
 from torch.distributed.fsdp import FullyShardedDataParallel as FSDP
-from peft import PeftModel
+from peft import LoraConfig, PeftModel, TaskType, get_peft_model, get_peft_model_state_dict
 from safetensors.torch import save_file
-from dataclasses import asdict
-import json
 
 
 logger = logging.getLogger(__file__)
@@ -575,7 +572,7 @@ class ActorRolloutRefWorker(Worker):
             # get the original unwrapped module
             if fsdp_version(self.actor_module_fsdp) == 1:
                 self.actor_module = self.actor_module_fsdp._fsdp_wrapped_module
-            elif fsdp_version(self.actor_module_fsdp) == 0:
+            else:
                 self.actor_module = self.actor_module_fsdp
 
             if self._is_offload_param:
@@ -793,47 +790,60 @@ class ActorRolloutRefWorker(Worker):
                 # scheduler and RNG are still needed to continue training.
                 self.checkpoint_manager.save_adapter_checkpoint(local_path=local_path, global_step=global_step)
 
-            if self._is_lora and isinstance(self.actor_module, PeftModel):
-                lora_save_path = os.path.join(local_path, "lora_adapter")
-                error = None
-                try:
-                    if isinstance(self.actor_module_fsdp, FSDP):
-                        self.actor_module_fsdp = self.actor_module_fsdp.cuda()
-                        lora_params = layered_summon_lora_params(self.actor_module_fsdp)
-                    else:
-                        from peft.utils.save_and_load import get_peft_model_state_dict
-
-                        lora_params = get_peft_model_state_dict(self.actor_module)
-                    if dist.get_rank() == 0:
-                        if not lora_params:
-                            raise ValueError("No LoRA adapter parameters were collected")
-                        os.makedirs(lora_save_path, exist_ok=True)
-                        peft_config = asdict(self.actor_module.peft_config['default'])
-                        peft_config['task_type'] = peft_config['task_type'].value
-                        peft_config['peft_type'] = peft_config['peft_type'].value
-                        peft_config['target_modules'] = list(peft_config['target_modules'])
-                        save_file(lora_params, os.path.join(lora_save_path, "adapter_model.safetensors"))
-                        with open(os.path.join(lora_save_path, "adapter_config.json"), "w", encoding="utf-8") as f:
-                            json.dump(peft_config, f, ensure_ascii=False, indent=4)
-                except Exception as exc:
-                    error = f"{type(exc).__name__}: {exc}"
-                    if not adapter_only and dist.get_rank() == 0:
-                        print(f"[rank-{self.rank}]: Save LoRA Adapter Error ({error})")
-
-                if adapter_only:
-                    errors = [None] * dist.get_world_size()
-                    dist.all_gather_object(errors, error)
-                    if any(errors):
-                        raise RuntimeError(f"LoRA adapter export failed: {errors}")
-                else:
-                    dist.barrier()
-                if dist.get_rank() == 0 and error is None:
-                    print(f"[rank-{self.rank}]: Saved LoRA adapter to: {lora_save_path}")
-            elif adapter_only:
-                raise ValueError("Adapter-only export requires a PEFT LoRA model")
+            if self._is_lora:
+                self._save_lora_adapter(os.path.join(local_path, "lora_adapter"), adapter_only=adapter_only)
         finally:
             if self._is_offload_param:
                 offload_fsdp_model_to_cpu(self.actor_module_fsdp)
+
+    def _save_lora_adapter(self, path, *, adapter_only):
+        model = self.actor_module_fsdp
+        is_fsdp1 = fsdp_version(model) == 1
+        peft_model = model._fsdp_wrapped_module if is_fsdp1 else model
+        if not isinstance(peft_model, PeftModel):
+            raise RuntimeError("LoRA enabled but the actor is not a PEFT model")
+
+        # For adapter-only FSDP1 saves, gather just the LoRA units used by
+        # _load_adapter_checkpoint, not a second copy of the entire base model.
+        layered = is_fsdp1 and adapter_only
+        context = (
+            FSDP.summon_full_params(model, writeback=False, rank0_only=True, offload_to_cpu=dist.get_world_size() > 1)
+            if is_fsdp1 and not layered else nullcontext()
+        )
+        rank = dist.get_rank()
+        error = None
+        with context:
+            try:
+                if layered:
+                    weights = layered_summon_lora_params(model)
+                elif rank == 0 or not is_fsdp1:
+                    params = get_peft_model_state_dict(
+                        peft_model, state_dict=dict(model.named_parameters()), save_embedding_layers=False
+                    )
+                    weights = {}
+                    for name, param in params.items():
+                        if hasattr(param, "full_tensor"):
+                            param = param.full_tensor()
+                        if rank == 0:
+                            weights[name] = param.detach().cpu().contiguous()
+                if rank == 0:
+                    if not weights or any(not tensor.numel() for tensor in weights.values()):
+                        raise ValueError("empty LoRA adapter weights")
+                    os.makedirs(path, exist_ok=True)
+                    save_file(weights, os.path.join(path, "adapter_model.safetensors"))
+                    config = copy(peft_model.peft_config["default"])
+                    config.inference_mode = True
+                    config.save_pretrained(path)
+            except Exception as exc:
+                error = f"[rank-{rank}] {type(exc).__name__}: {exc}"
+
+        # A failed export must fail the checkpoint on all workers.
+        errors = [None] * dist.get_world_size()
+        dist.all_gather_object(errors, error)
+        if any(errors):
+            raise RuntimeError(f"Failed to save LoRA adapter to {path}: {', '.join(filter(None, errors))}")
+        if rank == 0:
+            print(f"[rank-{self.rank}]: Saved LoRA adapter to: {path}")
 
     @register(dispatch_mode=Dispatch.ONE_TO_ALL)
     def load_checkpoint(self, local_path, hdfs_path=None, del_local_after_load=False):

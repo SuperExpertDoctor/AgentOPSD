@@ -10,7 +10,9 @@ agentopsd_search_setup() {
     done
     export SEARCH_URL
     AGENTOPSD_RETRIEVAL_HELPER="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/startup.py"
-    AGENTOPSD_RETRIEVAL_STATE="$(mktemp -d "/tmp/agentopsd-retrieval-${UID}-$$-XXXXXXXX")/state.json"
+    local state_dir
+    state_dir="$(mktemp -d "${TMPDIR:-/tmp}/agentopsd-retrieval-${UID}-$$-XXXXXXXX")" || return 1
+    AGENTOPSD_RETRIEVAL_STATE="$state_dir/state.json"
     export AGENTOPSD_RETRIEVAL_HELPER AGENTOPSD_RETRIEVAL_STATE
     "${PYTHON_BIN:-python3}" "$AGENTOPSD_RETRIEVAL_HELPER" start \
         --owner-pid "$$" --state-file "$AGENTOPSD_RETRIEVAL_STATE" \

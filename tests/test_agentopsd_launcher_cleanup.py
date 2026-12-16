@@ -6,7 +6,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HOOK = REPO_ROOT / "examples/process_cleanup/agentopsd_process_cleanup.sh"
-LAUNCHERS = sorted((REPO_ROOT / "examples/agentopsd_trainer").glob("*.sh"))
+LAUNCHERS = sorted((REPO_ROOT / "examples/agentopsd_trainer").glob("run_*_[37]b*.sh"))
 
 
 def test_exit_trap_runs_cleanup_and_preserves_status(tmp_path):

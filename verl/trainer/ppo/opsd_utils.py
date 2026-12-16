@@ -33,7 +33,7 @@ import numpy as np
 import torch
 
 # Re-export SkillProvider so callers can import it from either module.
-from verl.trainer.ppo.rlsd_utils import SkillProvider  # noqa: F401
+from .rlsd_utils import SkillProvider  # noqa: F401
 
 
 def _group_normalize(adv: torch.Tensor, response_mask: torch.Tensor, uid, token_level: bool = True) -> torch.Tensor:
