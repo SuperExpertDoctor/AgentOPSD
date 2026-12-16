@@ -16,7 +16,7 @@ import torch
 
 def load_skill_mapping(skills_dir: str) -> dict:
     mapping_path = os.path.join(skills_dir, "skill_mapping.json")
-    with open(mapping_path, "r") as f:
+    with open(mapping_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -25,7 +25,7 @@ def load_skill_content(skills_dir: str, skill_mapping: dict) -> Dict[str, str]:
     contents = {}
     for skill_name, filename in skill_mapping["skill_files"].items():
         filepath = os.path.join(skills_dir, filename)
-        with open(filepath, "r") as f:
+        with open(filepath, "r", encoding="utf-8") as f:
             contents[skill_name] = f.read().strip()
     return contents
 

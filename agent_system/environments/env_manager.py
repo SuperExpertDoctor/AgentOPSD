@@ -477,6 +477,29 @@ class WebshopEnvironmentManager(EnvironmentManagerBase):
             available_actions = self.format_avail_actions(infos[i]['available_actions'])
             reformatted_available_actions = "\n".join(f"'{s}'," for s in available_actions)
 
+            if getattr(self.config.env, "action_only", False):
+                history = "" if init or self.config.env.history_length <= 0 else memory_contexts[i]
+                if len(history) + len(text_obs[i]) > 10000:
+                    history = ""
+                available = infos[i]["available_actions"]
+                if available["has_search_bar"]:
+                    instruction = "Return only a concise search query of 2 to 6 product keywords. No markup."
+                else:
+                    labels = infos[i].get("choice_labels") or range(len(available["clickables"]))
+                    options = "\n".join(f"{n}: {item}" for n, item in zip(labels, available["clickables"]))
+                    instruction = (
+                        f"Available clicks:\n{options}\n"
+                        "Open the matching product, select the requested options, then buy it. "
+                        "Choose the label of one available click."
+                    )
+                postprocess_text_obs.append(
+                    f"WebShop goal: {self.tasks[i]}\n"
+                    f"Recent observations and actions: {history}\n"
+                    f"Current page: {text_obs[i]}\n"
+                    f"{instruction}"
+                )
+                continue
+
             if init or self.config.env.history_length <= 0:
                 obs = WEBSHOP_TEMPLATE_NO_HIS.format(
                     task_description=self.tasks[i],
@@ -607,6 +630,29 @@ def make_envs(config):
     if not isinstance(config.env.rollout.n, int):
         raise ValueError("config.env.rollout.n should be an integer")
     group_n = config.env.rollout.n if config.env.rollout.n > 0 else 1
+    if config.env.env_name.lower() in ("ecommercebench", "e-commercebench"):
+        from agent_system.environments.env_package.ecommercebench import make_manager
+
+        ecb = config.env.ecommercebench
+        common = dict(root=ecb.root, history_length=config.env.history_length, max_steps=config.env.max_steps,
+                      max_days=ecb.max_days, reward_mode=ecb.reward_mode)
+        train = make_manager(batch_size=config.data.train_batch_size, group_size=group_n,
+                             seed=config.env.seed, **common)
+        val = make_manager(batch_size=config.data.val_batch_size, group_size=1, seed=config.env.seed + 1000, **common)
+        return train, val
+
+    if config.env.env_name.lower() == "commerceagentbench":
+        from agent_system.environments.env_package.commerceagentbench import make_manager
+
+        cab = config.env.commerceagentbench
+        common = dict(root=cab.root, history_length=config.env.history_length,
+                      max_steps=config.env.max_steps, reward_mode=cab.reward_mode)
+        train = make_manager(batch_size=config.data.train_batch_size, group_size=group_n,
+                             seed=config.env.seed, task_ids=cab.task_ids, **common)
+        val = make_manager(batch_size=config.data.val_batch_size, group_size=1,
+                           seed=config.env.seed + 1000, task_ids=cab.eval_task_ids or cab.task_ids, **common)
+        return train, val
+
     resources_per_worker = OmegaConf.to_container(config.env.resources_per_worker, resolve=True)
 
     if "search" in config.env.env_name.lower():

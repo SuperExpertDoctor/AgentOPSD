@@ -578,4 +578,58 @@ class OPSDRayTrainer(RayPPOTrainer):
                     if self.config.trainer.critic_warmup <= self.global_steps:
                         with _timer("update_actor", timing_raw):
                             batch.meta_info["multi_turn"] = self.config.actor_rollout_ref.rollout.multi_turn.enable
-                            actor_outpu
+                            actor_output = self.actor_rollout_wg.update_actor(batch)
+                        metrics.update(reduce_metrics(actor_output.meta_info["metrics"]))
+
+                    rollout_data_dir = self.config.trainer.get("rollout_data_dir", None)
+                    if rollout_data_dir:
+                        with _timer("dump_rollout_generations", timing_raw):
+                            self._dump_generations(
+                                inputs=self.tokenizer.batch_decode(batch.batch["prompts"], skip_special_tokens=True),
+                                outputs=self.tokenizer.batch_decode(batch.batch["responses"], skip_special_tokens=True),
+                                scores=batch.batch["token_level_scores"].sum(-1).cpu().tolist(),
+                                reward_extra_infos_dict=reward_extra_infos_dict,
+                                dump_path=rollout_data_dir,
+                            )
+
+                    test_start_step = self.config.trainer.get("test_start_step", 0)
+                    test_freq = self.config.trainer.test_freq
+                    if self.val_reward_fn is not None and test_freq > 0 and (
+                        is_last_step or (self.global_steps >= test_start_step and self.global_steps % test_freq == 0)
+                    ):
+                        with _timer("testing", timing_raw):
+                            val_metrics = self._validate()
+                            if is_last_step:
+                                last_val_metrics = val_metrics
+                        metrics.update(val_metrics)
+
+                    save_freq = self.config.trainer.save_freq
+                    if save_freq > 0 and (is_last_step or self.global_steps % save_freq == 0):
+                        with _timer("save_checkpoint", timing_raw):
+                            self._save_checkpoint()
+
+                metrics.update({"training/global_step": self.global_steps, "training/epoch": epoch})
+                metrics.update(compute_data_metrics(batch=batch, use_critic=self.use_critic))
+                metrics.update(compute_timing_metrics(batch=batch, timing_raw=timing_raw))
+                n_gpus = self.resource_pool_manager.get_n_gpus()
+                metrics.update(compute_throughout_metrics(batch=batch, timing_raw=timing_raw, n_gpus=n_gpus))
+                logger.log(data=metrics, step=self.global_steps)
+
+                progress_bar.update(1)
+                self.global_steps += 1
+                if is_last_step:
+                    pprint(f"Final validation metrics: {last_val_metrics}")
+                    progress_bar.close()
+                    return
+
+    def _compute_teacher_log_probs(self, batch: DataProto) -> torch.Tensor:
+        """Score the same responses under the actor conditioned on the privileged skill."""
+        teacher_batch = build_teacher_batch(
+            batch=batch,
+            skill_provider=self.skill_provider,
+            tokenizer=self.tokenizer,
+            max_prompt_length=self.config.data.max_prompt_length,
+            truncation=self.config.data.get("truncation", "left"),
+            skill_position=self.opsd_skill_position,
+        )
+        return self.actor_rollout_wg.compute_log_prob(teacher_batch).batch["old_log_probs"]

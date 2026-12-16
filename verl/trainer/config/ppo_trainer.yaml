@@ -314,3 +314,12 @@ env:
   webshop:
     use_small: True
     human_goals: False
+  commerceagentbench:
+    root: null  # defaults to COMMERCEAGENTBENCH_ROOT
+    task_ids: null  # defaults to COMMERCEAGENTBENCH_TASKS or the four offline tasks
+    eval_task_ids: null  # defaults to task_ids
+    reward_mode: null  # binary (default) or capacity; see COMMERCEAGENTBENCH_REWARD
+  ecommercebench:
+    root: null  # defaults to ECOMMERCEBENCH_ROOT
+    max_days: null  # defaults to ECOMMERCEBENCH_MAX_DAYS or 365
+    reward_mode: null  # return (asset multiplier minus 1) or multiplier

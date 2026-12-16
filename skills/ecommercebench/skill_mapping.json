@@ -1,0 +1,12 @@
+{
+  "skill_files": {
+    "general_skills": "general_skills.md",
+    "operations": "operations.md"
+  },
+  "task_to_skill": {
+    "ecommercebench": "operations"
+  },
+  "task_keywords": {
+    "ecommercebench": ["e-commercebench", "ecommercebench"]
+  }
+}
