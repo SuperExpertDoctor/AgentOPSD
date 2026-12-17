@@ -48,8 +48,16 @@ class Tokenizer:
     eos_token_id = 6
 
     def apply_chat_template(self, messages, **kwargs):
-        assert kwargs == {"add_generation_prompt": True, "tokenize": False, "enable_thinking": False}
-        return messages[0]["content"] + "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        assert kwargs == {
+            "add_generation_prompt": True,
+            "tokenize": True,
+            "return_dict": False,
+            "enable_thinking": False,
+        }
+        assert [m["role"] for m in messages] == ["system", "user"]
+        system, user = [m["content"] for m in messages]
+        assert "Privileged Skill" not in user
+        return ([2, 3] if "Privileged Skill" in system else []) + self.encode(user)
 
     def encode(self, text, **kwargs):
         return [2, 3] if "Privileged Skill" in text else [1]
@@ -95,7 +103,7 @@ class ToyEnv:
 
     def step(self, actions):
         self.step_count += 1
-        assert actions[1] == "<think>\n\n</think>\n\n<action>look</action>"
+        assert actions[1] == "<action>look</action>"
         if self.step_count == 2:
             assert not actions[0]
         return ({"text": ["", "shirt"]}, [1.0, 0.0], [True, self.step_count == 2],
@@ -110,7 +118,7 @@ def test_rollout_keeps_eos_ignores_inactive_and_trains_only_adapter(tmp_path):
     rows, returns = train.rollout(args, ToyEnv(), model, Tokenizer(), skills)
     assert model.generate_sizes == [2, 1]
     assert returns == [1.0, 0.0] and [r.slot for r in rows] == [0, 1, 1]
-    assert all(r.response == [4, 7] and r.prompt == [1] and r.teacher != r.prompt for r in rows)
+    assert all(r.response == [4, 7] and r.prompt == [1] and r.teacher == [2, 3, 1] for r in rows)
     rows[1].response = [7]
     optimizer = torch.optim.AdamW(model.parameters(), lr=0.01, weight_decay=0.0)
     before = model.adapter.detach().clone()
@@ -130,6 +138,19 @@ def test_log_probs_predict_first_token_from_prompt_and_mask_only_padding():
     expected = (scale[:, None] * torch.arange(8)).log_softmax(-1)[torch.arange(3), [4, 7, 6]]
     torch.testing.assert_close(actual[mask.bool()], expected)
     assert actual[1, 1] == 0
+
+
+def test_alfworld_admissibility_is_reported_separately_from_the_format_penalty():
+    args = train.parse_args(["--env", "alfworld", "--preflight", "--batch-size", "1", "--group-size", "2"])
+    model, env = ToyPolicy(), ToyEnv()
+    infos = [{"is_action_valid": True, "is_action_admissible": value} for value in (True, False)]
+    env.step = lambda actions: ({}, [0, 0], [True, True], infos)
+    rows, returns = train.rollout(args, env, model, Tokenizer(), train.load_skills(args))
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    metrics = train.update(args, model, optimizer, rows, returns, Tokenizer.pad_token_id)
+    assert metrics["valid_action_ratio"] == 1
+    assert metrics["admissible_action_ratio"] == 0.5
+    assert metrics["score_mean"] == metrics["grad_norm"] == 0
 
 
 def test_microbatching_preserves_global_token_mean_and_zero_advantages_do_not_train(tmp_path):
@@ -229,16 +250,30 @@ def test_gpu_handoff_times_out_without_loading_onto_cuda(tmp_path, monkeypatch):
         train.wait_for_gpu(tmp_path / "not-released")
 
 
-def test_prefill_and_truncation_preserve_task_head_and_action_tail(tmp_path):
-    args = train.parse_args(["--env", "webshop", "--preflight"])
+@pytest.mark.parametrize("env", ["alfworld", "webshop"])
+def test_qwen_roles_keep_skills_private_and_preserve_the_same_observation(env):
+    args = train.parse_args(["--env", env, "--preflight"])
     tokenizer = Tokenizer()
-    tokenizer.encode = lambda text, **kw: list(text.encode())
-    prefix = "<action>search["
-    prompt, teacher, prefill = train.prompts(
-        tokenizer, train.load_skills(args), "task" + "x" * 256, {"assistant_prefix": prefix}, 90
+    system = train.SYSTEM_PROMPTS[env]
+    messages = []
+    template = tokenizer.apply_chat_template
+
+    def capture(chat, **kwargs):
+        messages.append(chat)
+        return template(chat, **kwargs)
+
+    tokenizer.apply_chat_template = capture
+    tokenizer.encode = lambda text: list(text.encode())
+    text = "task" + "x" * 256 + "state"
+    prompt, teacher = train.prompts(
+        tokenizer, train.load_skills(args), text, {}, 90, system
     )
-    assert len(prompt) == 90 and bytes(prompt).startswith(b"task") and bytes(prompt).endswith(prefix.encode())
-    assert teacher[-90:] == prompt and prefill == "<think>\n\n</think>\n\n" + prefix
+    assert messages[0][0] == {"role": "system", "content": system}
+    assert messages[1][0]["content"].startswith("[Privileged Skill Information]\n")
+    assert messages[1][0]["content"].endswith(system)
+    assert messages[0][1] == messages[1][1] == {"role": "user", "content": text}
+    assert len(prompt) == 90 and bytes(prompt).startswith(b"task") and bytes(prompt).endswith(b"state")
+    assert teacher == [2, 3] + prompt
 
 
 def test_generation_retries_only_failed_chunk_and_restores_slot_order(tmp_path):
@@ -256,10 +291,10 @@ def test_generation_retries_only_failed_chunk_and_restores_slot_order(tmp_path):
 
     model.generate = generate
     tokenizer.encode = lambda text, **kw: [1] * (int(text[0]) if text[0].isdigit() else 3)
-    tokenizer.decode = lambda ids, **kw: str(ids[0]) + "]</action>"
+    tokenizer.decode = lambda ids, **kw: f"<action>search[{ids[0]}]</action>"
     env = ToyEnv()
     lengths = [4, 4, 1, 1, 2, 2]
-    env.reset = lambda kwargs: ({"text": list(map(str, lengths))}, [{"assistant_prefix": "<action>search["}] * 6)
+    env.reset = lambda kwargs: ({"text": list(map(str, lengths))}, [{}] * 6)
 
     def step(actions):
         assert all(a.endswith(f"<action>search[{n}]</action>") for a, n in zip(actions, lengths))
@@ -410,8 +445,7 @@ def test_mixed_choice_batches_mask_logits_restore_slot_order_and_clear_stale_lab
                              "--batch-size", "2", "--group-size", "2", "--micro-batch-size", "8",
                              "--temperature", "0.5"])
     model, tokenizer, env = ToyPolicy(), ChoiceTokenizer(), ToyEnv()
-    labels = [{"choice_labels": ["0", "1"], "assistant_prefix": "index:"},
-              {"choice_labels": ["0", "1", "2"], "assistant_prefix": "index:"}]
+    labels = [{"choice_labels": ["0", "1"]}, {"choice_labels": ["0", "1", "2"]}]
     env.reset = lambda kwargs: ({"text": ["shirt"] * 4}, [labels[0], {}, labels[1], {}])
     calls = []
 
@@ -433,9 +467,8 @@ def test_mixed_choice_batches_mask_logits_restore_slot_order_and_clear_stale_lab
     env.step = step
     rows, returns = train.rollout(args, env, model, tokenizer, train.load_skills(args))
     assert len(calls) == 1 and model.generate_sizes == [2, 1]
-    think = "<think>\n\n</think>\n\n"
-    assert actions_by_turn[0] == [think + s for s in ("index:1", "<action>look</action>", "index:2", "<action>look</action>")]
-    assert actions_by_turn[1] == [think + "<action>look</action>", "", "", ""]
+    assert actions_by_turn[0] == ["1", "<action>look</action>", "2", "<action>look</action>"]
+    assert actions_by_turn[1] == ["<action>look</action>", "", "", ""]
     assert [r.candidates for r in rows] == [[1, 3], None, [1, 3, 5], None, None]
     assert [r.response for r in rows] == [[3], [4, 7], [5], [4, 7], [4, 7]]
     model.calls.clear()

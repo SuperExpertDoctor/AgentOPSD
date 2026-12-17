@@ -95,8 +95,8 @@ def preflight(args, env):
         return f"<action>{json.dumps(action)}</action>"
 
     actions = {
-        "webshop": ["<think>Search.</think><action>search[blue shirt]</action>"],
-        "alfworld": ["<think>Inspect.</think><action>look</action>"],
+        "webshop": ["blue shirt"],
+        "alfworld": ["<action>look</action>"],
         "search": ["<search>capital of France</search>"],
         "commerceagentbench": ['<action>{"tool":"list"}</action>', '<action>{"tool":"finish"}</action>'],
         "ecommercebench": [
@@ -126,29 +126,52 @@ class Turn:
     response: list[int]
     valid: bool
     candidates: list[int] | None = None
+    admissible: bool = False
 
 
-def prompts(tokenizer, skills, text, info, limit):
-    rendered = tokenizer.apply_chat_template(
-        [{"role": "user", "content": text}], tokenize=False, add_generation_prompt=True, enable_thinking=False
+SYSTEM_PROMPTS = {
+    "alfworld": (
+        "Choose one listed command that advances the task. "
+        "Respond only with <action>command</action>."
+    ),
+    "webshop": (
+        "Follow the WebShop goal. Reply with only the requested search keywords or "
+        "one available click label."
+    ),
+}
+
+
+def qwen_prompt(tokenizer, system, text):
+    messages = []
+    if system:
+        messages.append({"role": "system", "content": system})
+    messages.append({"role": "user", "content": text})
+    return tokenizer.apply_chat_template(
+        messages,
+        tokenize=True,
+        return_dict=False,
+        add_generation_prompt=True,
+        enable_thinking=False,
     )
+
+
+def prompts(tokenizer, skills, text, info, limit, system):
     gamefile = info.get("extra.gamefile")
     if gamefile:
         skill = skills.get_privileged_info(str(gamefile))
     else:
         skill = skills.get_privileged_info_from_data_source(info.get("data_source", "text"), text)
-    # Qwen may prefill a think block. Both that and a forced action stem are context, not samples.
-    _, _, prefill = rendered.rpartition("<|im_start|>assistant\n")
-    stem = info.get("assistant_prefix", "")
-    student = tokenizer.encode(rendered + stem, add_special_tokens=False)
+    # Both policies see the same observation. Only the teacher receives skill context.
+    student = qwen_prompt(tokenizer, system, text)
+    teacher = qwen_prompt(tokenizer, f"[Privileged Skill Information]\n{skill}\n\n{system}", text)
     if len(student) > limit:
-        # Keep the task/instructions at the start and the latest state + assistant prefill at the end.
+        # Remove the same middle span of the observation from both prompts.
+        extra = len(teacher) - len(student)
         head = limit // 3
-        student = student[:head] + student[-(limit - head):]
-    prefix = tokenizer.encode(f"[Privileged Skill Information]\n{skill}\n\n", add_special_tokens=False)
-    # Reserve the complete observation for both policies. Only the teacher gets extra context.
-    teacher = prefix[:limit] + student
-    return student, teacher, prefill + stem
+        tail = limit - head
+        student = student[:head] + student[-tail:]
+        teacher = teacher[:extra + head] + teacher[-tail:]
+    return student, teacher
 
 
 def padded(sequences, pad_id, device, left=False):
@@ -218,6 +241,7 @@ def rollout(args, env, model, tokenizer, skills):
     active = list(range(size))
     rows = []
     label_cache = {}
+    system = SYSTEM_PROMPTS.get(args.env, "")
     eos = model.generation_config.eos_token_id
     stops = set(eos if isinstance(eos, (list, tuple)) else [eos])
     stops.add(tokenizer.eos_token_id)
@@ -225,7 +249,10 @@ def rollout(args, env, model, tokenizer, skills):
     for turn in range(1, args.max_steps + 1):
         print(f"Rollout turn {turn}/{args.max_steps}: active={len(active)}", flush=True)
         actions = [""] * size
-        contexts = {i: prompts(tokenizer, skills, obs["text"][i], infos[i], args.max_prompt_length) for i in active}
+        contexts = {
+            i: prompts(tokenizer, skills, obs["text"][i], infos[i], args.max_prompt_length, system)
+            for i in active
+        }
         choices = {
             i: encode_choices(tokenizer, infos[i]["choice_labels"], label_cache) for i in active
             if args.env == "webshop" and infos[i].get("choice_labels")
@@ -248,12 +275,12 @@ def rollout(args, env, model, tokenizer, skills):
                     raise
             else:
                 for i, tokens in zip(slots, generated, strict=True):
-                    prompt, teacher, prefill = contexts[i]
+                    prompt, teacher = contexts[i]
                     if finite:
-                        actions[i] = prefill + infos[i]["choice_labels"][choices[i].index(tokens[0])]
+                        actions[i] = infos[i]["choice_labels"][choices[i].index(tokens[0])]
                     else:
                         end = next((j for j, token in enumerate(tokens) if token in stops), len(tokens))
-                        actions[i] = prefill + tokenizer.decode(tokens[:end], skip_special_tokens=False)
+                        actions[i] = tokenizer.decode(tokens[:end], skip_special_tokens=False)
                         tokens = tokens[:end + 1]
                     pending[i] = Turn(i, prompt, teacher, tokens, False, choices.get(i))
                 start += len(slots)
@@ -263,8 +290,10 @@ def rollout(args, env, model, tokenizer, skills):
         for i in active:
             returns[i] += float(rewards[i])
             pending[i].valid = bool(step_infos[i]["is_action_valid"])
+            if args.env == "alfworld":
+                pending[i].admissible = step_infos[i]["is_action_admissible"]
             rows.append(pending[i])
-            infos[i] = {**infos[i], "assistant_prefix": "", "choice_labels": None, **step_infos[i]}
+            infos[i] = {**infos[i], "choice_labels": None, **step_infos[i]}
         active = [i for i in active if not dones[i]]
         if not active:
             break
@@ -408,7 +437,10 @@ def update(args, model, optimizer, rows, returns, pad_id):
         "valid_action_ratio": sum(row.valid for row in rows) / len(rows),
         "rollout_batch_size": args.rollout_batch_size, "micro_batch_size": args.micro_batch_size,
     }
-    if args.env == "webshop":
+    if args.env == "alfworld":
+        # Fraction of attempted turns whose projected command was offered in the prior state.
+        metrics["admissible_action_ratio"] = sum(row.admissible for row in rows) / len(rows)
+    elif args.env == "webshop":
         metrics["positive_purchase_rate"] = sum(reward > 0 for reward in returns) / len(returns)
         metrics["perfect_purchase_rate"] = sum(reward == 1 for reward in returns) / len(returns)
     return metrics

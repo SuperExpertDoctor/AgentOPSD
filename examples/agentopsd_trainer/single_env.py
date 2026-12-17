@@ -5,6 +5,7 @@ import random
 import re
 import string
 import sys
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,8 +35,7 @@ class WebshopBatch:
         labels = string.ascii_letters + string.digits
         count = len(allowed["clickables"])
         choices = None if search or count > len(labels) else list(labels[:count])
-        return dict(available_actions=allowed, assistant_prefix="Query:" if search else "Choice:",
-                    choice_labels=choices,
+        return dict(available_actions=allowed, choice_labels=choices,
                     task_score=float(score), won=bool(done and score == 1))
 
     def parse(self, texts):
@@ -46,12 +46,12 @@ class WebshopBatch:
             action = ""
             if tagged:
                 action = tagged[1].strip().lower()
-            elif text.startswith("Query:") and info["available_actions"]["has_search_bar"]:
+            elif info["available_actions"]["has_search_bar"]:
                 query = text.removeprefix("Query:").strip().partition("\n")[0].strip()
                 query = re.sub(r"^search\[(.*)\]$", r"\1", query, flags=re.I)
                 if query and not re.search(r"[\[\]<>]", query):
                     action = f"search[{query.lower()}]"
-            elif text.startswith("Choice:"):
+            else:
                 label = text.removeprefix("Choice:").strip()
                 if label in (info["choice_labels"] or ()):
                     target = info["available_actions"]["clickables"][info["choice_labels"].index(label)]
@@ -136,9 +136,11 @@ class AlfworldBatch:
         for i, (env, action) in enumerate(zip(self.slots, actions, strict=True)):
             if self.done[i]:
                 continue
+            admissible = action in self.infos[i]["admissible_commands"]
             obs, _, done, info = env.step([action])
             self.obs[i], self.done[i] = obs[0], done[0]
             self.infos[i] = {k: v[0] for k, v in info.items()}
+            self.infos[i]["is_action_admissible"] = admissible
             rewards[i] = 10.0 * float(self.infos[i]["won"])
         return list(self.obs), None, rewards, list(self.done), [dict(info) for info in self.infos]
 
@@ -176,9 +178,8 @@ def make_env(args):
 
     from agent_system.environments.env_manager import AlfWorldEnvironmentManager, WebshopEnvironmentManager
 
-    config = SimpleNamespace(env=SimpleNamespace(history_length=args.history_length))
+    config = SimpleNamespace(env=SimpleNamespace(history_length=args.history_length, action_only=True))
     if args.env == "webshop":
-        config.env.action_only = True
         sys.path.insert(0, str(PACKAGES / "webshop/webshop"))
         try:
             from web_agent_site.envs import WebAgentTextEnv
@@ -188,5 +189,7 @@ def make_env(args):
         return ManagedBatch(WebshopEnvironmentManager(batch, batch.parse, config))
     if args.env == "alfworld":
         from agent_system.environments.env_package.alfworld import alfworld_projection
-        return ManagedBatch(AlfWorldEnvironmentManager(AlfworldBatch(args), alfworld_projection, config))
+
+        project = partial(alfworld_projection, require_thinking=False)
+        return ManagedBatch(AlfWorldEnvironmentManager(AlfworldBatch(args), project, config))
     raise ValueError(f"Unsupported environment: {args.env}")

@@ -19,9 +19,7 @@ You are an expert agent operating in the ALFRED Embodied Environment.
 Your current observation is: {current_observation}
 Your admissible actions of the current situation are: [{admissible_actions}].
 
-Now it's your turn to take an action.
-You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <think> </think> tags. 
-Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+{instruction}
 """
 
 ALFWORLD_TEMPLATE = """
@@ -30,7 +28,14 @@ Prior to this step, you have already taken {step_count} step(s). Below are the m
 You are now at step {current_step} and your current observation is: {current_observation}
 Your admissible actions of the current situation are: [{admissible_actions}].
 
-Now it's your turn to take an action.
-You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <think> </think> tags. 
-Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags.
+{instruction}
 """
+
+ALFWORLD_ACTION_INSTRUCTION = (
+    "Select one listed command. Output a single XML element, for example: "
+    "<action>go to desk 1</action>"
+)
+
+ALFWORLD_REASONING_INSTRUCTION = """Now it's your turn to take an action.
+You should first reason step-by-step about the current situation. This reasoning process MUST be enclosed within <think> </think> tags.
+Once you've finished your reasoning, you should choose an admissible action for current step and present it within <action> </action> tags."""

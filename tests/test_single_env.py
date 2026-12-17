@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from examples.agentopsd_trainer.single_env import WebshopBatch
+from examples.agentopsd_trainer.single_env import AlfworldBatch, WebshopBatch
 
 
 class Shop:
@@ -50,20 +50,37 @@ def test_webshop_rejects_unavailable_or_special_commands():
     assert rewards == [0, 0, 0, 0.75]
 
 
-def test_action_prefix_tracks_legal_interface_without_choosing_item():
+def test_webshop_projects_raw_query_or_label_without_forcing_an_assistant_prefix():
     batch = WebshopBatch(Shop, SimpleNamespace(batch_size=1, group_size=1, seed=4))
     _, infos = batch.reset()
     assert infos[0]["available_actions"]["clickables"] == ["buy now"]
     assert batch.project(["click[search]"], [1]) == ([""], [0])
-    assert infos[0]["assistant_prefix"] == "Query:"
+    assert "assistant_prefix" not in infos[0]
     batch.slots[0].get_available_actions = lambda: {"has_search_bar": True, "clickables": ["search"]}
-    assert batch.reset()[1][0]["assistant_prefix"] == "Query:"
+    batch.reset()
+    assert batch.parse(["red hiking shoes"]) == (["search[red hiking shoes]"], [1])
     assert batch.parse(["<think>\n\n</think>\n\nQuery: red hiking shoes"]) == (["search[red hiking shoes]"], [1])
     assert batch.parse(["Query: "]) == ([""], [0])
     assert batch.parse(["<think>test</think><action>search[shoes]</action>"]) == (["search[shoes]"], [1])
     batch.slots[0].get_available_actions = lambda: {"has_search_bar": False, "clickables": ["buy now"]}
     info = batch.reset()[1][0]
-    assert info["assistant_prefix"] == "Choice:"
+    assert "assistant_prefix" not in info
     assert info["choice_labels"] == ["a"]
+    assert batch.parse(["a"]) == (["click[buy now]"], [1])
     assert batch.parse(["<think>\n\n</think>\n\nChoice:a"]) == (["click[buy now]"], [1])
     assert batch.parse(["Choice:1"]) == ([""], [0])
+
+
+def test_alfworld_command_membership_is_measured_before_the_transition():
+    batch = AlfworldBatch.__new__(AlfworldBatch)
+    batch.obs = ["room"] * 2
+    batch.done = [False, False]
+    batch.infos = [{"admissible_commands": ["look"]}] * 2
+
+    def step(actions):
+        return ["next room"], [0], [False], {"admissible_commands": [["inventory"]], "won": [False]}
+
+    batch.slots = [SimpleNamespace(step=step)] * 2
+    _, _, rewards, _, infos = batch.step(["look", "inventory"])
+    assert [info["is_action_admissible"] for info in infos] == [True, False]
+    assert rewards == [0.0, 0.0]

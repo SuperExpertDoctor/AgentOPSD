@@ -188,6 +188,11 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
                     obs_key="text_obs",
                     action_key="action")
             
+        instruction = (
+            ALFWORLD_ACTION_INSTRUCTION
+            if getattr(self.config.env, "action_only", False)
+            else ALFWORLD_REASONING_INSTRUCTION
+        )
         for i in range(len(text_obs)):
             # exclude 'help' in admissible_actions[i]
             reformatted_admissible_actions = "\n ".join(f"'{s}'" for s in admissible_actions[i] if s != 'help')
@@ -195,6 +200,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
             if init or self.config.env.history_length <= 0:
                 obs = ALFWORLD_TEMPLATE_NO_HIS.format(
                     current_observation=text_obs[i],
+                    instruction=instruction,
                     admissible_actions=reformatted_admissible_actions
                 )
             else:
@@ -205,6 +211,7 @@ class AlfWorldEnvironmentManager(EnvironmentManagerBase):
                     action_history=memory_contexts[i],
                     current_step=len(self.memory[i]) + 1,
                     current_observation=text_obs[i],
+                    instruction=instruction,
                     admissible_actions=reformatted_admissible_actions
                 )
 

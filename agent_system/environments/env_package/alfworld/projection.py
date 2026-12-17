@@ -16,7 +16,7 @@
 from typing import List
 import re
 
-def alfworld_projection(actions: List[str], action_pools: List[List[str]]):
+def alfworld_projection(actions: List[str], action_pools: List[List[str]], *, require_thinking=True):
     """
     An function to process the actions
     actions: the list of actions to be processeed, it is a list of strings.
@@ -49,10 +49,8 @@ def alfworld_projection(actions: List[str], action_pools: List[List[str]]):
         except:
             actions[i] = actions[i][-30:]
 
-        # check <think>...</think>
-        think_start_idx = original_str.find("<think>")
-        think_end_idx = original_str.find("</think>")
-        if think_start_idx == -1 or think_end_idx == -1:
+        # Qwen's non-thinking template keeps the empty block in the prompt, not the response.
+        if require_thinking and ("<think>" not in original_str or "</think>" not in original_str):
             valids[i] = 0
 
         # check if contains any Chinese characters
