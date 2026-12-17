@@ -29,6 +29,12 @@ By default the launcher uses `$AGENTOPSD_ROOT/conda/envs/agentopsd`,
 `AGENTOPSD_PYTHON_ENV`, `MODEL_PATH` and `CUDA_VISIBLE_DEVICES`.
 TensorBoard events go to `${TENSORBOARD_DIR:-$HOME/tf-logs}/<env>_0_8b/<run>`.
 Checkpoints and metrics stay under the project's `checkpoints` directory.
+The launcher keeps temporary files and runtime caches under
+`$AGENTOPSD_ROOT/tmp` and `$AGENTOPSD_ROOT/cache` unless overridden.
+On AutoDL check `readlink -f /root/autodl-fs` before copying anything:
+when it points into `/root/autodl-tmp`, the project, datasets and checkpoints
+are already on the local disk. Preserve the queue's `OUTPUT_DIR` for resume
+and back up completed runs to independent storage before releasing the instance.
 WebShop uses the local small catalogue, Lucene index and Java 11.
 ALFWorld expects the text games under `$AGENTOPSD_ROOT/datasets/alfworld`.
 [CommerceAgentBench](../../agent_system/environments/env_package/commerceagentbench/README.md)

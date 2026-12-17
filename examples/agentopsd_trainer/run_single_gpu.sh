@@ -18,9 +18,14 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" MKL_NUM_THREADS="${MKL_NUM_THREAD
 export PYTORCH_NVML_BASED_CUDA_CHECK=1
 export PYTORCH_ALLOC_CONF="${PYTORCH_ALLOC_CONF:-expandable_segments:True}"
 export TMPDIR="${TMPDIR:-$base/tmp}"
-export HF_HOME="${HF_HOME:-$base/cache/huggingface}"
-export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$base/cache/agentopsd-triton}"
-mkdir -p "$TMPDIR"
+export TMP="$TMPDIR" TEMP="$TMPDIR"
+export XDG_CACHE_HOME="${XDG_CACHE_HOME:-$base/cache}"
+export HF_HOME="${HF_HOME:-$XDG_CACHE_HOME/huggingface}"
+export TORCH_HOME="${TORCH_HOME:-$XDG_CACHE_HOME/torch}"
+export CUDA_CACHE_PATH="${CUDA_CACHE_PATH:-$XDG_CACHE_HOME/cuda}"
+export TORCHINDUCTOR_CACHE_DIR="${TORCHINDUCTOR_CACHE_DIR:-$XDG_CACHE_HOME/torchinductor}"
+export TRITON_CACHE_DIR="${TRITON_CACHE_DIR:-$XDG_CACHE_HOME/agentopsd-triton}"
+mkdir -p "$TMPDIR" "$XDG_CACHE_HOME" "$CUDA_CACHE_PATH"
 for flag in "$@"; do
     if [[ "$flag" == --preflight ]]; then
         export CUDA_VISIBLE_DEVICES=""
