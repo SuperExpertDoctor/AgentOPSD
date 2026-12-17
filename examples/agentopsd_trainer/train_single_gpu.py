@@ -8,6 +8,7 @@ import os
 import random
 import sys
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,8 +33,11 @@ def parse_args(argv=None):
     parser.add_argument("--env", required=True,
                         choices=["webshop", "alfworld", "search", "commerceagentbench", "ecommercebench"])
     parser.add_argument("--model", type=Path)
-    parser.add_argument("--adapter", type=Path, help="Continue from a local LoRA adapter with a new optimizer.")
+    initial = parser.add_mutually_exclusive_group()
+    initial.add_argument("--adapter", type=Path, help="Start a new run from a local LoRA adapter.")
+    initial.add_argument("--resume-from", type=Path, help="Continue a saved checkpoint-N toward max-updates.")
     parser.add_argument("--output-dir", type=Path)
+    parser.add_argument("--tensorboard-dir", type=Path, help="Per-run event directory.")
     parser.add_argument("--preflight", action="store_true", help="Exercise reset and step without loading a model.")
     parser.add_argument("--wait-for-gpu-file", type=Path, help="After CPU staging, wait up to 15 min for this file.")
     parser.add_argument("--batch-size", type=int, default=2, help="Number of prompt groups.")
@@ -433,9 +437,10 @@ def load_policy(args):
     base = Qwen3_5ForConditionalGeneration.from_pretrained(
         args.model, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
     )
-    if args.adapter is not None:
+    adapter = args.resume_from or args.adapter
+    if adapter is not None:
         model = PeftModel.from_pretrained(
-            base, str(args.adapter), is_trainable=True, torch_device="cpu", local_files_only=True,
+            base, str(adapter), is_trainable=True, torch_device="cpu", local_files_only=True,
         )
     else:
         config = LoraConfig(
@@ -456,19 +461,50 @@ def should_save(args, step):
     return step == 1 or step % args.save_every == 0 or step == args.max_updates
 
 
-def save_adapter(args, model, step):
-    model.save_pretrained(args.output_dir / f"checkpoint-{step}", safe_serialization=True, save_embedding_layers=False)
+def save_adapter(args, model, step, optimizer=None):
+    folder = args.output_dir / f"checkpoint-{step}"
+    model.save_pretrained(folder, safe_serialization=True, save_embedding_layers=False)
+    if optimizer is not None:
+        torch.save(optimizer.state_dict(), folder / "optimizer.pt")
+
+
+def resume_step(args, optimizer):
+    if args.resume_from is None:
+        return 0
+    step = int(args.resume_from.name.removeprefix("checkpoint-"))
+    saved = json.loads((args.resume_from.parent / "config.json").read_text(encoding="utf-8"))
+    if saved["env"] != args.env or not 0 < step < args.max_updates:
+        raise ValueError("Resume requires a checkpoint of this task below max-updates.")
+    state = args.resume_from / "optimizer.pt"
+    if state.is_file():
+        optimizer.load_state_dict(torch.load(state, map_location="cpu", weights_only=True))
+    else:
+        print("LoRA-only checkpoint: restarting AdamW without saved moments.", flush=True)
+    print(f"Resuming after update {step}/{args.max_updates} from {args.resume_from}", flush=True)
+    return step
+
+
+def log_scalars(writer, metrics):
+    for name, value in metrics.items():
+        if name != "step" and isinstance(value, (int, float)):
+            writer.add_scalar(f"train/{name}", float(value), metrics["step"])
+    writer.flush()
 
 
 def train(args, env):
     skills = load_skills(args)
     model, tokenizer = load_policy(args)
     optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr=args.lr, weight_decay=0.0)
+    step = resume_step(args, optimizer)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with (args.output_dir / "config.json").open("w", encoding="utf-8") as out:
         json.dump(vars(args), out, default=str, indent=2)
-    with (args.output_dir / "metrics.jsonl").open("a", encoding="utf-8") as log:
-        step = 0
+    events = nullcontext()
+    if args.tensorboard_dir is not None:
+        from torch.utils.tensorboard import SummaryWriter
+
+        events = SummaryWriter(log_dir=str(args.tensorboard_dir))
+    with events as writer, (args.output_dir / "metrics.jsonl").open("a", encoding="utf-8") as log:
         empty = 0
         while step < args.max_updates:
             start = time.perf_counter()
@@ -481,7 +517,7 @@ def train(args, env):
                 step += 1
                 empty = 0
                 if should_save(args, step):
-                    save_adapter(args, model, step)
+                    save_adapter(args, model, step, optimizer)
             else:
                 empty += 1
             seconds = time.perf_counter() - start
@@ -494,6 +530,8 @@ def train(args, env):
             )
             line = json.dumps(metrics, allow_nan=False)
             print(line, file=log, flush=True)
+            if writer is not None:
+                log_scalars(writer, metrics)
             print(line, flush=True)
             if empty >= 10:
                 raise RuntimeError("Ten consecutive zero-gradient batches; inspect reward diversity and action format")

@@ -335,6 +335,49 @@ def test_training_reports_trajectory_and_token_throughput(tmp_path, monkeypatch)
     assert metrics["rollout_tokens_per_second"] == pytest.approx(6 / metrics["rollout_seconds"])
 
 
+def test_resume_preserves_optimizer_step_and_writes_tensorboard(tmp_path, monkeypatch):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    events = tmp_path / "tf-logs" / "run"
+    args = train.parse_args([
+        "--env", "webshop", "--batch-size", "1", "--group-size", "2",
+        "--max-updates", "2", "--model", "toy", "--output-dir", str(tmp_path),
+        "--tensorboard-dir", str(events),
+    ])
+    model = ToyPolicy()
+    monkeypatch.setattr(train, "load_policy", lambda _: (model, Tokenizer()))
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda: None)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 0)
+    model.save_pretrained = lambda path, **kw: path.mkdir()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
+    model.adapter.square().backward()
+    optimizer.step()
+    train.save_adapter(args, model, 1, optimizer)
+    (tmp_path / "config.json").write_text(json.dumps({"env": "webshop"}))
+    args.resume_from = tmp_path / "checkpoint-1"
+
+    train.train(args, ToyEnv())
+
+    metrics = json.loads((tmp_path / "metrics.jsonl").read_text())
+    assert metrics["step"] == 2
+    saved = torch.load(tmp_path / "checkpoint-2" / "optimizer.pt", weights_only=True)
+    assert saved["state"][0]["step"].item() == 2
+    records = EventAccumulator(str(events)).Reload().Scalars("train/grad_norm")
+    assert [s.step for s in records] == [2]
+    assert records[0].value == pytest.approx(metrics["grad_norm"])
+
+
+def test_old_lora_only_resume_continues_counter_and_checks_task(tmp_path):
+    checkpoint = tmp_path / "checkpoint-135"
+    checkpoint.mkdir()
+    (tmp_path / "config.json").write_text(json.dumps({"env": "webshop"}))
+    args = SimpleNamespace(resume_from=checkpoint, env="webshop", max_updates=149)
+    assert train.resume_step(args, None) == 135
+    args.env = "alfworld"
+    with pytest.raises(ValueError, match="checkpoint of this task"):
+        train.resume_step(args, None)
+
+
 def test_webshop_distinguishes_partial_credit_from_perfect_matches(tmp_path):
     args = train.parse_args(["--env", "webshop", "--model", "toy", "--output-dir", str(tmp_path),
                              "--batch-size", "1", "--group-size", "3"])
