@@ -5,6 +5,10 @@ signed token-level OPSD advantages. They do not start Ray, vLLM or a
 separate teacher server. The same trainable policy is evaluated with skill
 context for the teacher and without it for the student. The KL reference
 is the frozen base model. Existing 3B/7B scripts keep their own runtime.
+The single-GPU policy uses Qwen's chat template with thinking disabled.
+ALFWorld and WebShop place the action protocol in the system message
+and the current observation in the user message. Skills only enter the
+teacher's system message. Only sampled response tokens contribute to loss.
 
 ## Preflight and launch
 
@@ -20,9 +24,11 @@ bash examples/agentopsd_trainer/run_ecommercebench_0_8b.sh --preflight
 
 Preflight hides CUDA and checks grouped reset and real environment steps.
 It does not load the model, train, or establish that a GPU is available.
-By default the launcher uses `$AGENTOPSD_ROOT/conda/envs/agent_train`,
-`$AGENTOPSD_ROOT/weights/Qwen3.5-0.8B` and device 7. Override these with
+By default the launcher uses `$AGENTOPSD_ROOT/conda/envs/agentopsd`,
+`$AGENTOPSD_ROOT/weights/Qwen3.5-0.8B` and device 0. Override these with
 `AGENTOPSD_PYTHON_ENV`, `MODEL_PATH` and `CUDA_VISIBLE_DEVICES`.
+TensorBoard events go to `${TENSORBOARD_DIR:-$HOME/tf-logs}/<env>_0_8b/<run>`.
+Checkpoints and metrics stay under the project's `checkpoints` directory.
 WebShop uses the local small catalogue, Lucene index and Java 11.
 ALFWorld expects the text games under `$AGENTOPSD_ROOT/datasets/alfworld`.
 [CommerceAgentBench](../../agent_system/environments/env_package/commerceagentbench/README.md)
@@ -37,12 +43,12 @@ For a new run, **only when the GPU is available**:
 ```bash
 run="webshop-$(date +%Y%m%d-%H%M%S)"
 out="$PWD/checkpoints/$run"
-log="$AGENTOPSD_ROOT/setup/agentopsd/$run.log"
+log="${TENSORBOARD_DIR:-$HOME/tf-logs}/webshop_0_8b/$run/train.log"
 mkdir -p "$(dirname "$log")"
 tmux -L agentopsd new-session -d -s "$run" \
-    "CUDA_VISIBLE_DEVICES=7 OUTPUT_DIR='$out' bash examples/agentopsd_trainer/run_webshop_0_8b.sh >'$log' 2>&1"
+    "CUDA_VISIBLE_DEVICES=0 OUTPUT_DIR='$out' bash examples/agentopsd_trainer/run_webshop_0_8b.sh >'$log' 2>&1"
 tmux -L agentopsd new-session -d -s "watch-$run" \
-    "python3 examples/agentopsd_trainer/monitor.py '$run' '$out' '$log' --gpu 7 >'${log%.log}.watch.log' 2>&1"
+    "python3 examples/agentopsd_trainer/monitor.py '$run' '$out' '$log' --gpu 0 >'${log%.log}.watch.log' 2>&1"
 ```
 
 The monitor samples every 20 seconds and records progress, GPU use, stalls,
@@ -50,6 +56,14 @@ missing checkpoints and exit state. It never restarts a process or contacts
 an external service. Inspect `$out/metrics.jsonl` after the first update.
 
 ## Batch sizes and checkpoints
+
+ALFWorld uses 8 tasks with 8 trajectories each, up to 50 turns per
+trajectory. It samples up to 64 actions at once and processes up to 96
+turns per learner microbatch. The update includes all turns, including
+the last partial microbatch, and uses a single global response-token mean.
+`valid_action_ratio` measures action format. `admissible_action_ratio`
+measures projected commands present in the preceding state's legal list.
+Only the format check contributes to the existing invalid-action penalty.
 
 WebShop starts 20 goals with 8 independent trajectories each. Live slots are
 batched by action type and prompt length, up to 160 per forward pass.
@@ -74,6 +88,10 @@ deciding whether to collect demonstrations for SFT.
 
 The default rank-16 LoRA adapter is saved at update 1, every `SAVE_EVERY`
 updates (default 5), and the last update. Each `checkpoint-N` contains
-`adapter_model.safetensors` and `adapter_config.json`, not the base model.
+`adapter_model.safetensors`, `adapter_config.json` and `optimizer.pt`, not
+the base model. Use `--resume-from /path/to/checkpoint-N` to continue with
+update N+1 of the same task. `--max-updates` counts total updates, not
+additional ones. Older adapter-only checkpoints restore the update number
+but start a fresh AdamW. Neither path restores environment or RNG state.
 Pass `--adapter /path/to/checkpoint-N` to start a new run from an adapter.
 This resets AdamW, RNG and update numbering; it is not a full-state resume.
