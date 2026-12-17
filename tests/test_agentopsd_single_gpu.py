@@ -153,6 +153,49 @@ def test_alfworld_admissibility_is_reported_separately_from_the_format_penalty()
     assert metrics["score_mean"] == metrics["grad_norm"] == 0
 
 
+def test_alfworld_parallel_slots_share_tasks_but_not_terminal_rewards(monkeypatch):
+    from examples.agentopsd_trainer.single_env import AlfworldBatch
+
+    class Batch:
+        def seed(self, seed):
+            assert seed == 42
+            self._gamefiles_iterator = iter(["a", "b", "c", "d"])
+
+        def reset(self):
+            games = [next(self._gamefiles_iterator) for _ in range(4)]
+            return games, {"admissible_commands": [["look"]] * 4, "extra.gamefile": games}
+
+        def step(self, actions):
+            return ["room"] * 4, [0] * 4, [True, False, False, False], {
+                "won": [True, False, False, False],
+                "admissible_commands": [["inventory"]] * 4,
+            }
+
+    class World:
+        num_games = 4
+
+        def __init__(self, config, train_eval):
+            assert train_eval == "train"
+            assert config["general"]["training_method"] == "dqn"
+            assert config["rl"]["training"]["max_nb_steps_per_episode"] == 50
+
+        def init_env(self, batch_size):
+            assert batch_size == 4
+            return Batch()
+
+    monkeypatch.setitem(
+        sys.modules, "alfworld.agents.environment.alfred_tw_env", SimpleNamespace(AlfredTWEnv=World)
+    )
+    env = AlfworldBatch(SimpleNamespace(seed=42, batch_size=2, group_size=2, max_steps=50))
+    assert env.reset()[0] == ["a", "a", "b", "b"]
+    _, _, rewards, _, infos = env.step(["look", "inventory", "look", "look"])
+    assert rewards == [10, 0, 0, 0]
+    assert [info["is_action_admissible"] for info in infos] == [True, False, True, True]
+    assert env.step(["", "inventory", "look", "inventory"])[2] == [0, 0, 0, 0]
+    assert env.reset()[0] == ["c", "c", "d", "d"]
+    assert env.step(["look"] * 4)[2] == [10, 0, 0, 0]
+
+
 def test_microbatching_preserves_global_token_mean_and_zero_advantages_do_not_train(tmp_path):
     args = train.parse_args(["--env", "webshop", "--model", "toy", "--output-dir", str(tmp_path),
                              "--group-size", "2", "--kl-coef", "0"])
@@ -360,7 +403,8 @@ def test_training_reports_trajectory_and_token_throughput(tmp_path, monkeypatch)
     monkeypatch.setattr(train, "load_policy", lambda _: (ToyPolicy(), Tokenizer()))
     monkeypatch.setattr(train, "save_adapter", lambda *args: None)
     monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda: None)
-    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 0)
+    peaks = iter([12_000_000_000, 10_000_000_000])
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: next(peaks))
     train.train(args, ToyEnv())
     metrics = json.loads((tmp_path / "metrics.jsonl").read_text(encoding="utf-8"))
     assert metrics["samples"] == 2 and metrics["turns"] == 3 and metrics["tokens"] == 6
@@ -368,6 +412,9 @@ def test_training_reports_trajectory_and_token_throughput(tmp_path, monkeypatch)
     assert metrics["tokens_per_second"] == pytest.approx(6 / metrics["seconds"])
     assert metrics["rollout_samples_per_second"] == pytest.approx(2 / metrics["rollout_seconds"])
     assert metrics["rollout_tokens_per_second"] == pytest.approx(6 / metrics["rollout_seconds"])
+    assert metrics["rollout_peak_allocated_gb"] == metrics["peak_allocated_gb"] == 12
+    assert metrics["update_peak_allocated_gb"] == 10
+    assert metrics["update_turns_per_second"] == pytest.approx(3 / metrics["update_seconds"])
 
 
 def test_resume_preserves_optimizer_step_and_writes_tensorboard(tmp_path, monkeypatch):

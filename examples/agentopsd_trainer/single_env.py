@@ -1,4 +1,4 @@
-"""In-process environment batches for the single-GPU training entry point."""
+"""Environment batches for the single-GPU training entry point."""
 
 import copy
 import random
@@ -6,6 +6,7 @@ import re
 import string
 import sys
 from functools import partial
+from itertools import chain, repeat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -109,44 +110,50 @@ class AlfworldBatch:
         from alfworld.agents.environment.alfred_tw_env import AlfredTWEnv
 
         config = yaml.safe_load((PACKAGES / "alfworld/configs/config_tw.yaml").read_text(encoding="utf-8"))
+        # ALFWorld's DAgger wrapper runs a hand-coded expert on every state.
+        # OPSD uses skills, not expert plans. Use the native reward-only wrapper.
+        config["general"]["training_method"] = "dqn"
+        config["rl"]["training"]["max_nb_steps_per_episode"] = args.max_steps
         base = AlfredTWEnv(config, train_eval="train")
         if not base.num_games:
             raise RuntimeError("No ALFWorld games found. Check ALFWORLD_DATA.")
-        self.slots = []
-        for i in range(args.batch_size * args.group_size):
-            env = base.init_env(batch_size=1)
-            env.seed(args.seed + i // args.group_size)
-            self.slots.append(env)
+        self.env = base.init_env(batch_size=args.batch_size * args.group_size)
+        self.env.seed(args.seed)
+        # TextWorld consumes one game file per parallel worker at reset.
+        # Repeat each seeded draw for adjacent, independently evolving GRPO slots.
+        games = self.env._gamefiles_iterator
+        self.env._gamefiles_iterator = chain.from_iterable(
+            repeat(game, args.group_size) for game in games
+        )
 
     @property
     def get_admissible_commands(self):
-        return [info["admissible_commands"] for info in self.infos]
+        return self.commands
+
+    @staticmethod
+    def _slot_infos(infos):
+        return [dict(zip(infos, values)) for values in zip(*infos.values(), strict=True)]
 
     def reset(self):
-        self.obs, self.infos = [], []
-        self.done = [False] * len(self.slots)
-        for env in self.slots:
-            obs, info = env.reset()
-            self.obs.append(obs[0])
-            self.infos.append({k: v[0] for k, v in info.items()})
-        return list(self.obs), None, list(self.infos)
+        obs, infos = self.env.reset()
+        self.commands = infos["admissible_commands"]
+        self.done = [False] * len(obs)
+        return list(obs), None, self._slot_infos(infos)
 
     def step(self, actions):
-        rewards = [0.0] * len(self.slots)
-        for i, (env, action) in enumerate(zip(self.slots, actions, strict=True)):
-            if self.done[i]:
-                continue
-            admissible = action in self.infos[i]["admissible_commands"]
-            obs, _, done, info = env.step([action])
-            self.obs[i], self.done[i] = obs[0], done[0]
-            self.infos[i] = {k: v[0] for k, v in info.items()}
-            self.infos[i]["is_action_admissible"] = admissible
-            rewards[i] = 10.0 * float(self.infos[i]["won"])
-        return list(self.obs), None, rewards, list(self.done), [dict(info) for info in self.infos]
+        obs, _, done, infos = self.env.step(actions)
+        slots = self._slot_infos(infos)
+        rewards = []
+        for i, info in enumerate(slots):
+            info["is_action_admissible"] = actions[i] in self.commands[i]
+            # TextWorld repeats terminal observations until the next batch reset.
+            rewards.append(0.0 if self.done[i] else 10.0 * float(info["won"]))
+        self.commands = infos["admissible_commands"]
+        self.done = list(done)
+        return list(obs), None, rewards, list(done), slots
 
     def close(self):
-        for env in self.slots:
-            env.close()
+        self.env.close()
 
 
 class ManagedBatch:

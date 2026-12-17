@@ -544,7 +544,12 @@ def train(args, env):
             print(f"Rollout for update {step + 1}/{args.max_updates}", flush=True)
             rows, returns = rollout(args, env, model, tokenizer, skills)
             rollout_seconds = time.perf_counter() - start
+            rollout_peak_gb = torch.cuda.max_memory_allocated() / 1e9
+            torch.cuda.reset_peak_memory_stats()
+            update_start = time.perf_counter()
             metrics = update(args, model, optimizer, rows, returns, tokenizer.pad_token_id)
+            update_seconds = time.perf_counter() - update_start
+            update_peak_gb = torch.cuda.max_memory_allocated() / 1e9
             if metrics["grad_norm"] > 0:
                 step += 1
                 empty = 0
@@ -558,7 +563,11 @@ def train(args, env):
                 samples_per_second=len(returns) / seconds, tokens_per_second=metrics["tokens"] / seconds,
                 rollout_samples_per_second=len(returns) / rollout_seconds,
                 rollout_tokens_per_second=metrics["tokens"] / rollout_seconds,
-                peak_allocated_gb=torch.cuda.max_memory_allocated() / 1e9,
+                update_seconds=update_seconds,
+                update_turns_per_second=len(rows) / update_seconds if metrics["grad_norm"] > 0 else 0.0,
+                rollout_peak_allocated_gb=rollout_peak_gb,
+                update_peak_allocated_gb=update_peak_gb,
+                peak_allocated_gb=max(rollout_peak_gb, update_peak_gb),
             )
             line = json.dumps(metrics, allow_nan=False)
             print(line, file=log, flush=True)

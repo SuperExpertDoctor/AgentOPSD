@@ -57,17 +57,25 @@ an external service. Inspect `$out/metrics.jsonl` after the first update.
 
 ## Batch sizes and checkpoints
 
-ALFWorld uses 8 tasks with 8 trajectories each, up to 50 turns per
-trajectory. It samples up to 64 actions at once and processes up to 96
+ALFWorld uses 16 tasks with 8 trajectories each, up to 50 turns per
+trajectory. TextWorld runs 128 independent workers. Each seeded game draw
+is repeated across one group. ALFWorld's native `dqn` environment setting
+omits the unused DAgger expert; it does not change the OPSD learner.
+The policy samples up to 128 actions at once and processes up to 128
 turns per learner microbatch. The update includes all turns, including
 the last partial microbatch, and uses a single global response-token mean.
 `valid_action_ratio` measures action format. `admissible_action_ratio`
 measures projected commands present in the preceding state's legal list.
 Only the format check contributes to the existing invalid-action penalty.
 
-WebShop starts 20 goals with 8 independent trajectories each. Live slots are
-batched by action type and prompt length, up to 160 per forward pass.
-`MICRO_BATCH_SIZE=32` controls gradient accumulation, not the number of goals.
+WebShop starts 24 goals with 8 independent sessions each. Live slots are
+batched by action type and prompt length, up to 192 per forward pass.
+The learner processes up to 48 turns per microbatch.
+
+For both tasks, `ROLLOUT_BATCH_SIZE` defaults to `BATCH_SIZE * GROUP_SIZE`.
+`MICRO_BATCH_SIZE` controls gradient accumulation, not the number of goals.
+The rollout and update phases report separate peak allocated memory (decimal GB).
+`update_turns_per_second` excludes environment sampling and checkpoint writes.
 An OOM halves the affected batch limit. A backward retry discards partial
 gradients first; optimizer steps are not replayed. Zero-gradient batches
 do not advance the update counter.
