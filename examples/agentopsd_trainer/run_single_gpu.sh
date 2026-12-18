@@ -32,6 +32,9 @@ for flag in "$@"; do
     fi
 done
 model="${MODEL_PATH:-$base/weights/Qwen3.5-0.8B}"
+if [[ -n "${INVALID_ACTION_PENALTY:-}" ]]; then
+    set -- --invalid-action-penalty "$INVALID_ACTION_PENALTY" "$@"
+fi
 output="${OUTPUT_DIR:-$base/AgentOPSD/checkpoints/${env_name}_0_8b/$(date +%Y%m%d-%H%M%S)-$$}"
 exec python -m examples.agentopsd_trainer.train_single_gpu \
     --env "$env_name" --model "$model" --output-dir "$output" \
@@ -43,4 +46,4 @@ exec python -m examples.agentopsd_trainer.train_single_gpu \
     --max-prompt-length "${MAX_PROMPT_LENGTH:-4096}" --lr "${LR:-1e-5}" \
     --lora-rank "${LORA_RANK:-16}" --save-every "${SAVE_EVERY:-5}" \
     --seed "${SEED:-42}" --temperature "${TEMPERATURE:-0.9}" \
-    --kl-coef "${KL_COEF:-0.001}" --invalid-action-penalty "${INVALID_ACTION_PENALTY:-0.1}" "$@"
+    --kl-coef "${KL_COEF:-0.001}" "$@"

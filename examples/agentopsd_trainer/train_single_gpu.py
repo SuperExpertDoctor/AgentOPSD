@@ -55,8 +55,11 @@ def parse_args(argv=None):
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--temperature", type=float, default=1.0)
     parser.add_argument("--kl-coef", type=float, default=0.001)
-    parser.add_argument("--invalid-action-penalty", type=float, default=0.1)
+    parser.add_argument("--invalid-action-penalty", type=float)
     args = parser.parse_args(argv)
+    # An all-wrong Search group must not reward guesses for formatting alone.
+    if args.invalid_action_penalty is None:
+        args.invalid_action_penalty = 0.0 if args.env == "search" else 0.1
     if not args.preflight and (args.model is None or args.output_dir is None):
         parser.error("--model and --output-dir are required for training")
     if not args.preflight and args.group_size < 2:
@@ -97,7 +100,7 @@ def preflight(args, env):
     actions = {
         "webshop": ["blue shirt"],
         "alfworld": ["<action>look</action>"],
-        "search": ["<search>capital of France</search>"],
+        "search": ["Search: capital of France"],
         "commerceagentbench": ['<action>{"tool":"list"}</action>', '<action>{"tool":"finish"}</action>'],
         "ecommercebench": [
             '<action>{"tool":"open_store","arguments":{"store_type":"fashion","store_name":"Preflight"}}</action>',
@@ -246,6 +249,12 @@ def rollout(args, env, model, tokenizer, skills):
     stops = set(eos if isinstance(eos, (list, tuple)) else [eos])
     stops.add(tokenizer.eos_token_id)
     stops.discard(None)
+    if args.env == "search":
+        # Qwen encodes both line breaks as individual tokens. Keep the delimiter
+        # in the sampled response for training, but send only the action to SkyRL.
+        for delimiter in ("\n", "\n\n"):
+            (token,) = tokenizer.encode(delimiter, add_special_tokens=False)
+            stops.add(token)
     for turn in range(1, args.max_steps + 1):
         print(f"Rollout turn {turn}/{args.max_steps}: active={len(active)}", flush=True)
         actions = [""] * size
@@ -548,6 +557,8 @@ def train(args, env):
             torch.cuda.reset_peak_memory_stats()
             update_start = time.perf_counter()
             metrics = update(args, model, optimizer, rows, returns, tokenizer.pad_token_id)
+            if args.env == "search":
+                metrics.update(env.search_metrics())
             update_seconds = time.perf_counter() - update_start
             update_peak_gb = torch.cuda.max_memory_allocated() / 1e9
             if metrics["grad_norm"] > 0:

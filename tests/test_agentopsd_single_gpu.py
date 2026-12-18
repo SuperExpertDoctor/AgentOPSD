@@ -21,6 +21,41 @@ def test_grouping_uses_active_turns_and_only_penalizes_the_invalid_turn():
     assert adv[[2, 3]].count_nonzero() == 0
 
 
+def test_search_wrong_guesses_get_no_format_only_advantage():
+    args = train.parse_args(["--env", "search", "--preflight"])
+    rows = [train.Turn(i, [1], [1], [3], valid) for i, valid in enumerate([True, False])]
+    scores, adv = train.group_advantages(rows, [0.0, 0.0], 2, args.invalid_action_penalty)
+    assert scores.count_nonzero() == adv.count_nonzero() == 0
+    _, adv = train.group_advantages(rows, [1.0, 0.0], 2, args.invalid_action_penalty)
+    assert adv[0] > 0 and adv[1] < 0
+
+
+def test_search_stops_at_first_line_and_keeps_the_sampled_delimiter(tmp_path):
+    args = train.parse_args([
+        "--env", "search", "--batch-size", "1", "--group-size", "2",
+        "--model", "toy", "--output-dir", str(tmp_path),
+    ])
+    tokenizer = Tokenizer()
+    tokenizer.apply_chat_template = lambda *a, **kw: [1]
+    tokenizer.encode = lambda text, **kw: {"\n": [4], "\n\n": [5]}[text]
+    tokenizer.decode = lambda tokens, **kw: "".join({1: "Answer: Paris", 4: "\n", 5: "\n\n"}[t] for t in tokens)
+    model = ToyPolicy()
+
+    def generate(input_ids, eos_token_id, **kwargs):
+        assert set(eos_token_id) == {4, 5, 6, 7}
+        return torch.cat([input_ids, torch.tensor([[1, 4, 0], [1, 5, 0]])], dim=1)
+
+    def step(actions):
+        assert actions == ["Answer: Paris"] * 2
+        return {}, [1.0] * 2, [True] * 2, [{"is_action_valid": True}] * 2
+
+    model.generate = generate
+    env = ToyEnv()
+    env.step = step
+    rows, _ = train.rollout(args, env, model, tokenizer, train.load_skills(args))
+    assert [row.response for row in rows] == [[1, 4], [1, 5]]
+
+
 def test_signed_belief_mult_recurses_and_masks_padding():
     student = torch.zeros(2, 4, requires_grad=True)
     teacher = torch.tensor([[2.0, -1.0, 1.0, 10.0]] * 2)

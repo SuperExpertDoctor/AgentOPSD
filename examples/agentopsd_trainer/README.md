@@ -18,6 +18,7 @@ From the project root on the training server:
 export AGENTOPSD_ROOT="$(dirname "$PWD")"
 bash examples/agentopsd_trainer/run_webshop_0_8b.sh --preflight
 BATCH_SIZE=2 GROUP_SIZE=2 bash examples/agentopsd_trainer/run_alfworld_0_8b.sh --preflight
+BATCH_SIZE=1 GROUP_SIZE=2 bash examples/agentopsd_trainer/run_search_0_8b.sh --preflight
 bash examples/agentopsd_trainer/run_commerceagentbench_0_8b.sh --preflight
 bash examples/agentopsd_trainer/run_ecommercebench_0_8b.sh --preflight
 ```
@@ -43,6 +44,24 @@ supports four offline tasks and two optional PDF tasks, not full-suite evaluatio
 uses Qwen's store simulator. Use `--interactive` instead of `--preflight`
 to play an episode without loading a model. Supplier replies are offline by default.
 Search requires a separate `SEARCH_TRAIN_DATA` parquet and `SEARCH_URL` retriever.
+
+### Search on one GPU
+
+`run_search_0_8b.sh` asks Qwen for one line per turn, limited to 64 new
+tokens. The first prompt requests a Wikipedia query. After retrieval the
+model can answer or request another lookup, with the final turn reserved
+for answering. The adapter maps `Search:` and `Answer:` lines to native
+Search-R1 actions. Direct answers still receive the native exact-match
+score. The default Search invalid-action penalty is zero so an all-wrong
+group gives no advantage for formatting alone. Set `INVALID_ACTION_PENALTY`
+to override it. Other tasks keep their default of 0.1.
+
+Each rollout logs `train/search_requests` and `train/searches_with_docs`.
+The first counts submitted queries and the second counts replies with
+documents. Both `train/retrieval_episode_rate` and
+`train/retrieved_correct_rate` use **all trajectories** as the denominator.
+The former counts trajectories receiving documents at least once. The
+latter also requires an exact match. Neither metric adds a search bonus.
 
 For a new run, **only when the GPU is available**:
 

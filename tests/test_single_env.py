@@ -73,14 +73,14 @@ def test_webshop_projects_raw_query_or_label_without_forcing_an_assistant_prefix
 
 def test_alfworld_command_membership_is_measured_before_the_transition():
     batch = AlfworldBatch.__new__(AlfworldBatch)
-    batch.obs = ["room"] * 2
     batch.done = [False, False]
-    batch.infos = [{"admissible_commands": ["look"]}] * 2
+    batch.commands = [["look"], ["look"]]
 
     def step(actions):
-        return ["next room"], [0], [False], {"admissible_commands": [["inventory"]], "won": [False]}
+        infos = {"admissible_commands": [["inventory"], ["inventory"]], "won": [False, False]}
+        return ["next room"] * 2, [0, 0], [False, False], infos
 
-    batch.slots = [SimpleNamespace(step=step)] * 2
+    batch.env = SimpleNamespace(step=step)
     _, _, rewards, _, infos = batch.step(["look", "inventory"])
     assert [info["is_action_admissible"] for info in infos] == [True, False]
     assert rewards == [0.0, 0.0]
