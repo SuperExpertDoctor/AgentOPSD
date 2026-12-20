@@ -1,24 +1,46 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-base="${AGENTOPSD_ROOT:-$(realpath "$(dirname "$0")/../../..")}"
+export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-0}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-4}" MKL_NUM_THREADS="${MKL_NUM_THREADS:-4}"
+source "$(dirname "$0")/single_gpu.bash"
+export HF_HOME="${HF_HOME:-$XDG_CACHE_HOME/huggingface}"
 export PYTHONHASHSEED="${PYTHONHASHSEED:-0}"
 export ECOMMERCEBENCH_ROOT="${ECOMMERCEBENCH_ROOT:-$base/datasets/E-CommerceBench}"
-# Allow time for supplier deliveries and marketplace settlement.
 export ECOMMERCEBENCH_MAX_DAYS="${ECOMMERCEBENCH_MAX_DAYS:-30}"
 export ECOMMERCEBENCH_REWARD="${ECOMMERCEBENCH_REWARD:-return}"
-export BATCH_SIZE="${BATCH_SIZE:-2}" GROUP_SIZE="${GROUP_SIZE:-4}"
-export ROLLOUT_BATCH_SIZE="${ROLLOUT_BATCH_SIZE:-8}" MICRO_BATCH_SIZE="${MICRO_BATCH_SIZE:-2}"
-export MAX_STEPS="${MAX_STEPS:-80}" HISTORY_LENGTH="${HISTORY_LENGTH:-2}"
-export MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-256}" MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-8192}"
 
 if [[ "${1:-}" == --interactive ]]; then
     shift
-    cd "$(dirname "$0")/../.."
-    prefix="${AGENTOPSD_PYTHON_ENV:-$base/conda/envs/agent_train}"
-    export CUDA_VISIBLE_DEVICES="" PYTHONNOUSERSITE=1
-    export PATH="$prefix/bin:$PATH"
+    export CUDA_VISIBLE_DEVICES=""
+    export PATH="${AGENTOPSD_PYTHON_ENV:-$base/conda/envs/agent_train}/bin:$PATH"
     exec python -m agent_system.environments.env_package.ecommercebench "$@"
 fi
 
-exec bash "$(dirname "$0")/run_single_gpu.sh" ecommercebench 0_8b "$@"
+experiment="ecommercebench_0_8b"
+output="${OUTPUT_DIR:-$base/AgentOPSD/checkpoints/$experiment/$(date +%Y%m%d-%H%M%S)-$$}"
+BATCH_SIZE="${BATCH_SIZE:-2}"
+GROUP_SIZE="${GROUP_SIZE:-4}"
+
+exec python -m examples.agentopsd_trainer.train_single_gpu \
+    --env ecommercebench \
+    --model "${MODEL_PATH:-$base/weights/Qwen3.5-0.8B}" \
+    --output-dir "$output" \
+    --tensorboard-dir "${TENSORBOARD_DIR:-$HOME/tf-logs}/$experiment/$(basename "$output")" \
+    --batch-size "$BATCH_SIZE" \
+    --group-size "$GROUP_SIZE" \
+    --rollout-batch-size "${ROLLOUT_BATCH_SIZE:-8}" \
+    --micro-batch-size "${MICRO_BATCH_SIZE:-2}" \
+    --max-steps "${MAX_STEPS:-80}" \
+    --history-length "${HISTORY_LENGTH:-2}" \
+    --max-prompt-length "${MAX_PROMPT_LENGTH:-8192}" \
+    --max-new-tokens "${MAX_NEW_TOKENS:-256}" \
+    --max-updates "${MAX_UPDATES:-150}" \
+    --lr "${LR:-1e-5}" \
+    --lora-rank "${LORA_RANK:-16}" \
+    --temperature "${TEMPERATURE:-0.9}" \
+    --kl-coef "${KL_COEF:-0.001}" \
+    --invalid-action-penalty "${INVALID_ACTION_PENALTY:-0.1}" \
+    --save-every "${SAVE_EVERY:-5}" \
+    --seed "${SEED:-42}" \
+    "$@"

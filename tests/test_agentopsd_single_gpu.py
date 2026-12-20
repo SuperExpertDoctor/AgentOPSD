@@ -639,23 +639,30 @@ def test_task_launchers_keep_weights_checkpoints_and_events_together(tmp_path, t
     prefix = f"{task}_{size}"
     scripts = Path(train.__file__).parent
     for command in ["run", "eval"]:
+        script = scripts / f"{command}_{prefix}.sh"
         if command == "eval":
             env["CHECKPOINT"] = str(tmp_path / prefix / "run/checkpoint-150")
-        output = subprocess.check_output(
-            ["bash", str(scripts / f"{command}_{prefix}.sh")], env=env, text=True
-        )
+        output = subprocess.check_output(["bash", str(script)], env=env, text=True)
         flags = output.splitlines()
+        # Every experiment owns the settings it passes to the Python entry point.
+        source = script.read_text()
+        for flag in flags[2::2]:
+            assert flag in source, f"{script.name} delegates {flag}"
         assert flags[flags.index("--env") + 1] == task
         for key in ["--output-dir", "--tensorboard-dir"]:
             assert Path(flags[flags.index(key) + 1]).parent.name == prefix
         if command == "run":
             args = train.parse_args(flags[2:])
+            assert "--invalid-action-penalty" in flags
+            assert args.invalid_action_penalty == (0.0 if task == "search" else 0.1)
+            assert model in source
             assert args.model == tmp_path / "weights" / model
             assert args.rollout_batch_size <= args.batch_size * args.group_size
             if task == "webshop" and size == "2b":
                 assert args.batch_size * args.group_size == 256
                 assert args.max_new_tokens == 24
         else:
+            assert flags[flags.index("--seed") + 1] == "42"
             assert flags[flags.index("--checkpoint") + 1] == env["CHECKPOINT"]
 
 

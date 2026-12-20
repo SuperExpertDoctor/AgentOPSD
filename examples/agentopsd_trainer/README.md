@@ -26,6 +26,31 @@ Use the corresponding suffix when overriding `MODEL_PATH`. The local
 Transformers configuration selects the decoder architecture. LoRA targets
 only text decoder layers, including linear attention where present.
 
+### Tuning one experiment
+
+Edit the matching script directly. Each training script contains its own
+weights, rollout and learner batch sizes, token limits, learning rate, LoRA,
+loss coefficients, update budget, and seed. Changing the defaults in
+`run_webshop_2b.sh` affects only future WebShop 2B launches.
+`single_gpu.bash` handles the runtime environment and checkpoint lookup.
+
+For one run, environment variables override script defaults. Explicit CLI
+flags take precedence over those values. When changing the group count or
+size, set `BATCH_SIZE` and `GROUP_SIZE` in the environment so that the
+script can recompute the rollout size before invoking Python.
+
+```bash
+LR=5e-6 MICRO_BATCH_SIZE=32 bash examples/agentopsd_trainer/run_webshop_2b.sh
+```
+
+Each evaluation script sets its own `EVAL_BATCH_SIZE` and `EVAL_SEED`.
+The evaluator reads the original model path, step limits, context lengths
+and temperature from the checkpoint's training run. The run's `config.json`
+records launch settings, while `metrics.jsonl` records the batch sizes
+actually used after any memory retries.
+
+## Running a preflight check
+
 From the project root on the training server:
 
 ```bash
@@ -60,6 +85,15 @@ to play an episode without loading a model. Supplier replies are offline by defa
 Search requires a separate `SEARCH_TRAIN_DATA` parquet and `SEARCH_URL` retriever.
 
 ### Search on one GPU
+
+The Search 0.8B launcher defaults to 150 updates. The 1,000-update run
+used these overrides in addition to the local retrieval service:
+
+```bash
+BATCH_SIZE=32 GROUP_SIZE=8 ROLLOUT_BATCH_SIZE=256 MICRO_BATCH_SIZE=32 \
+    MAX_UPDATES=1000 MAX_NEW_TOKENS=128 \
+    bash examples/agentopsd_trainer/run_search_0_8b.sh
+```
 
 `run_search_0_8b.sh` asks Qwen for one line per turn, limited to 64 new
 tokens. The first prompt requests a Wikipedia query. After retrieval the
