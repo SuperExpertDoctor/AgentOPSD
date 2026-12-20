@@ -2,8 +2,9 @@
 set -eo pipefail
 
 task="$1"
-default_batch="$2"
-shift 2
+experiment="${task}_$2"
+default_batch="$3"
+shift 3
 cd "$(dirname "$0")/../.."
 base="${AGENTOPSD_ROOT:-$(dirname "$PWD")}"
 prefix="${AGENTOPSD_PYTHON_ENV:-$base/conda/envs/agentopsd}"
@@ -41,13 +42,13 @@ set -u
 
 checkpoint="${CHECKPOINT:-}"
 if [[ -z "$checkpoint" ]]; then
-    checkpoint=$(python - "$task" <<'PY'
+    checkpoint=$(python - "$task" "$experiment" <<'PY'
 import json
 import sys
 from pathlib import Path
 
 task = sys.argv[1]
-runs = Path("checkpoints") / f"{task}_0_8b"
+runs = Path("checkpoints") / sys.argv[2]
 for config_path in sorted(runs.glob("*/config.json"), reverse=True):
     config = json.loads(config_path.read_text())
     ckpt = config_path.parent / f"checkpoint-{config['max_updates']}"
@@ -63,5 +64,5 @@ name="$(basename "$(dirname "$checkpoint")")-$(basename "$checkpoint")"
 run="${EVAL_RUN:-$name}"
 exec python -m examples.agentopsd_trainer.evaluate_single_gpu \
     --env "$task" --checkpoint "$checkpoint" --batch-size "${EVAL_BATCH_SIZE:-$default_batch}" \
-    --output-dir "${EVAL_ROOT:-$PWD/outputs/evaluation}/${task}_0_8b/$run" \
-    --tensorboard-dir "${TENSORBOARD_DIR:-$HOME/tf-logs}/evaluation/${task}_0_8b/$run" "$@"
+    --output-dir "${EVAL_ROOT:-$PWD/outputs/evaluation}/$experiment/$run" \
+    --tensorboard-dir "${TENSORBOARD_DIR:-$HOME/tf-logs}/evaluation/$experiment/$run" "$@"

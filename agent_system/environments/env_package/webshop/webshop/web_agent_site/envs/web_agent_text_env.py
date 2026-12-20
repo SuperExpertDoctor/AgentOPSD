@@ -23,6 +23,7 @@ from web_agent_site.engine.engine import (
 )
 from web_agent_site.engine.goal import get_reward, get_goals
 from web_agent_site.utils import (
+    BASE_DIR,
     DEFAULT_FILE_PATH,
     DEFAULT_ATTR_PATH,
     FEAT_CONV,
@@ -30,7 +31,9 @@ from web_agent_site.utils import (
     random_idx
 )
 
-app = Flask(__name__)
+app = Flask(__name__, template_folder=f"{BASE_DIR}/templates")
+
+
 class WebAgentTextEnv(gym.Env):
     """Gym environment for Text mode of WebShop environment"""
     def __init__(
@@ -188,8 +191,11 @@ class WebAgentTextEnv(gym.Env):
         """
         if html is None:
             html = self.state['html']
-        html_obj = BeautifulSoup(html, 'html.parser')
-        return html_obj
+        # Observation text and available actions read the same page in one session.
+        if html != getattr(self, "_parsed_source", None):
+            self._parsed_page = BeautifulSoup(html, "html.parser")
+            self._parsed_source = html
+        return self._parsed_page
     
     @property
     def observation(self):
@@ -222,7 +228,7 @@ class WebAgentTextEnv(gym.Env):
     
     def convert_html_to_text(self, html, simple=False):
         """Strip HTML of tags and add separators to convert observation into simple mode"""
-        texts = self._parse_html(html).findAll(text=True)
+        texts = self._parse_html(html).find_all(string=True)
         visible_texts = filter(tag_visible, texts)
         if simple:
             # For `simple` mode, return just [SEP] separators

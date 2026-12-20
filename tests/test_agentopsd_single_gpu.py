@@ -1,6 +1,10 @@
 import json
+import os
+import re
+import subprocess
 import sys
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -266,8 +270,11 @@ def test_adapter_save_schedule_and_cpu_preflight(tmp_path):
     assert train.preflight(args, env)["slots"] == 2
 
 
+@pytest.mark.parametrize("model_type", ["qwen3", "qwen3_5"])
 @pytest.mark.parametrize("resume", [False, True])
-def test_gpu_handoff_loads_lora_before_wait_and_touches_cuda_only_after_release(tmp_path, monkeypatch, capsys, resume):
+def test_gpu_handoff_loads_lora_before_wait_and_touches_cuda_only_after_release(
+    tmp_path, monkeypatch, capsys, resume, model_type
+):
     flag = tmp_path / "go"
     args = train.parse_args(["--env", "webshop", "--model", "toy", "--output-dir", str(tmp_path),
                              "--wait-for-gpu-file", str(flag)] + (["--adapter", str(tmp_path)] if resume else []))
@@ -292,6 +299,13 @@ def test_gpu_handoff_loads_lora_before_wait_and_touches_cuda_only_after_release(
 
     def adapter(base, config):
         assert not resume
+        language = "model.language_model" if model_type == "qwen3_5" else "model"
+        assert re.fullmatch(config.target_modules, f"{language}.layers.0.self_attn.q_proj")
+        assert re.fullmatch(config.target_modules, f"{language}.layers.0.mlp.down_proj")
+        assert not re.fullmatch(config.target_modules, "model.visual.layers.0.self_attn.q_proj")
+        assert not re.fullmatch(config.target_modules, "mtp.layers.0.self_attn.q_proj")
+        if model_type == "qwen3_5":
+            assert re.fullmatch(config.target_modules, f"{language}.layers.0.linear_attn.in_proj_qkv")
         events.append("adapter")
         return base
 
@@ -307,8 +321,13 @@ def test_gpu_handoff_loads_lora_before_wait_and_touches_cuda_only_after_release(
         flag.touch()
 
     tokenizer = SimpleNamespace(from_pretrained=lambda *a, **kw: Tokenizer())
+    config = SimpleNamespace(from_pretrained=lambda *a, **kw: SimpleNamespace(model_type=model_type))
     monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(
-        AutoTokenizer=tokenizer, Qwen3_5ForConditionalGeneration=FakeModel))
+        AutoTokenizer=tokenizer,
+        AutoConfig=config,
+        Qwen3ForCausalLM=FakeModel if model_type == "qwen3" else None,
+        Qwen3_5ForConditionalGeneration=FakeModel if model_type == "qwen3_5" else None,
+    ))
     monkeypatch.setitem(sys.modules, "peft", SimpleNamespace(
         PeftModel=SimpleNamespace(from_pretrained=load_adapter),
         LoraConfig=SimpleNamespace, TaskType=SimpleNamespace(CAUSAL_LM="causal"), get_peft_model=adapter))
@@ -552,6 +571,8 @@ def test_mixed_choice_batches_mask_logits_restore_slot_order_and_clear_stale_lab
     assert actions_by_turn[0] == ["1", "<action>look</action>", "2", "<action>look</action>"]
     assert actions_by_turn[1] == ["<action>look</action>", "", "", ""]
     assert [r.candidates for r in rows] == [[1, 3], None, [1, 3, 5], None, None]
+    assert all(not row.teacher for row in rows if row.candidates)
+    assert all(row.teacher for row in rows if not row.candidates)
     assert [r.response for r in rows] == [[3], [4, 7], [5], [4, 7], [4, 7]]
     model.calls.clear()
     metrics = train.update(args, model, torch.optim.SGD(model.parameters(), lr=0.01), rows, returns, 0)
@@ -594,3 +615,65 @@ def test_choice_oom_retries_without_falling_back_to_unrestricted_generation(tmp_
     rows, _ = train.rollout(args, env, model, ChoiceTokenizer(), train.load_skills(args))
     assert not model.generate_sizes and [r.response for r in rows] == [[1], [1]]
     assert args.rollout_batch_size == 1
+
+
+@pytest.mark.parametrize("task", ["alfworld", "webshop", "search"])
+@pytest.mark.parametrize(
+    "size, model",
+    [("0_8b", "Qwen3.5-0.8B"), ("1_7b", "Qwen3-1.7B"), ("2b", "Qwen3.5-2B")],
+)
+def test_task_launchers_keep_weights_checkpoints_and_events_together(tmp_path, task, size, model):
+    # Capture the actual CLI without starting a model or opening a CUDA context.
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    python = binary / "python"
+    python.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n')
+    python.chmod(0o755)
+    env = dict(
+        PATH=os.environ["PATH"],
+        HOME=str(tmp_path),
+        JAVA_HOME=str(tmp_path),
+        AGENTOPSD_ROOT=str(tmp_path),
+        AGENTOPSD_PYTHON_ENV=str(tmp_path),
+    )
+    prefix = f"{task}_{size}"
+    scripts = Path(train.__file__).parent
+    for command in ["run", "eval"]:
+        if command == "eval":
+            env["CHECKPOINT"] = str(tmp_path / prefix / "run/checkpoint-150")
+        output = subprocess.check_output(
+            ["bash", str(scripts / f"{command}_{prefix}.sh")], env=env, text=True
+        )
+        flags = output.splitlines()
+        assert flags[flags.index("--env") + 1] == task
+        for key in ["--output-dir", "--tensorboard-dir"]:
+            assert Path(flags[flags.index(key) + 1]).parent.name == prefix
+        if command == "run":
+            args = train.parse_args(flags[2:])
+            assert args.model == tmp_path / "weights" / model
+            assert args.rollout_batch_size <= args.batch_size * args.group_size
+            if task == "webshop" and size == "2b":
+                assert args.batch_size * args.group_size == 256
+                assert args.max_new_tokens == 24
+        else:
+            assert flags[flags.index("--checkpoint") + 1] == env["CHECKPOINT"]
+
+
+def test_webshop_reuses_parsed_pages_without_mixing_sessions(monkeypatch):
+    pytest.importorskip("pyserini")
+    webshop = train.ROOT / "agent_system/environments/env_package/webshop/webshop"
+    monkeypatch.syspath_prepend(str(webshop))
+    from web_agent_site.engine.engine import map_action_to_html
+    from web_agent_site.envs.web_agent_text_env import WebAgentTextEnv, app
+
+    with app.test_request_context():
+        first = map_action_to_html("start", session_id="one", instruction_text="First goal")
+        second = map_action_to_html("start", session_id="two", instruction_text="Second goal")
+        assert "First goal" in first and "First goal" not in second
+        assert "Second goal" in second
+        assert any(key[1] == "search_page.html" for key in app.jinja_env.cache)
+
+    env = object.__new__(WebAgentTextEnv)
+    page = env._parse_html(first)
+    assert env._parse_html(first) is page
+    assert env._parse_html(second) is not page

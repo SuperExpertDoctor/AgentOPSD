@@ -11,4 +11,4 @@ export MAX_STEPS="${MAX_STEPS:-24}"
 export MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-512}"
 export MAX_PROMPT_LENGTH="${MAX_PROMPT_LENGTH:-8192}"
 
-exec bash "$(dirname "$0")/run_single_gpu.sh" commerceagentbench "$@"
+exec bash "$(dirname "$0")/run_single_gpu.sh" commerceagentbench 0_8b "$@"

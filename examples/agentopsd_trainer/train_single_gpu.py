@@ -1,4 +1,4 @@
-"""On-policy, single-GPU AgentOPSD for local Qwen3.5 checkpoints, without Ray or vLLM."""
+"""Single-GPU AgentOPSD for local Qwen3 and Qwen3.5 checkpoints."""
 
 import argparse
 import gc
@@ -164,7 +164,7 @@ def prompts(tokenizer, skills, text, info, limit, system):
     head = limit // 3
     tail = limit - head
     if skills is None:
-        # Evaluation only needs the student-visible context.
+        # Evaluation and single-token clicks only need student-visible context.
         if len(student) > limit:
             student = student[:head] + student[-tail:]
         return student, []
@@ -269,13 +269,17 @@ def rollout(args, env, model, tokenizer, skills, *, greedy=False, indices=None):
     for turn in range(1, args.max_steps + 1):
         print(f"Rollout turn {turn}/{args.max_steps}: active={len(active)}", flush=True)
         actions = [""] * size
-        contexts = {
-            i: prompts(tokenizer, skills, obs["text"][i], infos[i], args.max_prompt_length, system)
-            for i in active
-        }
         choices = {
             i: encode_choices(tokenizer, infos[i]["choice_labels"], label_cache) for i in active
             if args.env == "webshop" and infos[i].get("choice_labels")
+        }
+        # A click's centered one-token advantage has no teacher contribution.
+        contexts = {
+            i: prompts(
+                tokenizer, None if i in choices else skills, obs["text"][i],
+                infos[i], args.max_prompt_length, system,
+            )
+            for i in active
         }
         ordered = sorted(active, key=lambda i: (i in choices, len(contexts[i][0])), reverse=True)
         pending = {}
@@ -482,15 +486,30 @@ def wait_for_gpu(path):
         time.sleep(0.5)
 
 
-def load_policy(args, *, training=True):
+def load_local_policy(args, *, training):
+    """Load the requested Qwen architecture and its language-only adapter."""
     from peft import LoraConfig, PeftModel, TaskType, get_peft_model
-    from transformers import AutoTokenizer, Qwen3_5ForConditionalGeneration
+    from transformers import (
+        AutoConfig,
+        AutoTokenizer,
+        Qwen3ForCausalLM,
+        Qwen3_5ForConditionalGeneration,
+    )
 
+    config = AutoConfig.from_pretrained(args.model, local_files_only=True)
+    model_class = {
+        "qwen3": Qwen3ForCausalLM,
+        "qwen3_5": Qwen3_5ForConditionalGeneration,
+    }[config.model_type]
     tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=True, padding_side="left")
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
-    base = Qwen3_5ForConditionalGeneration.from_pretrained(
-        args.model, dtype=torch.bfloat16, attn_implementation="sdpa", local_files_only=True,
+    base = model_class.from_pretrained(
+        args.model,
+        config=config,
+        dtype=torch.bfloat16,
+        attn_implementation="sdpa",
+        local_files_only=True,
     )
     adapter = args.resume_from or args.adapter
     if adapter is not None:
@@ -498,17 +517,29 @@ def load_policy(args, *, training=True):
             base, str(adapter), is_trainable=training, torch_device="cpu", local_files_only=True,
         )
     else:
-        config = LoraConfig(
-            task_type=TaskType.CAUSAL_LM, r=args.lora_rank, lora_alpha=2 * args.lora_rank, lora_dropout=0.0,
-            bias="none", target_modules=r".*language_model\.layers\.\d+\.(self_attn\.[qkvo]_proj|"
-                                       r"mlp\.(gate|up|down)_proj|linear_attn\.(in_proj_qkv|out_proj))",
+        # Only the text decoder is adapted. Qwen3.5 nests it under language_model.
+        lora = LoraConfig(
+            task_type=TaskType.CAUSAL_LM,
+            r=args.lora_rank,
+            lora_alpha=2 * args.lora_rank,
+            lora_dropout=0.0,
+            bias="none",
+            target_modules=(
+                r"model\.(?:language_model\.)?layers\.\d+\."
+                r"(self_attn\.[qkvo]_proj|mlp\.(gate|up|down)_proj|linear_attn\.(in_proj_qkv|out_proj))"
+            ),
         )
-        model = get_peft_model(base, config)
+        model = get_peft_model(base, lora)
     if training:
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
         model.print_trainable_parameters()
     else:
         model.requires_grad_(False).eval()
+    return model, tokenizer
+
+
+def load_policy(args, *, training=True):
+    model, tokenizer = load_local_policy(args, training=training)
     wait_for_gpu(args.wait_for_gpu_file)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A visible BF16 CUDA device is required; use --preflight for CPU environment checks")

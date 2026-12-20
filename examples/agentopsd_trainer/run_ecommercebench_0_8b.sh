@@ -21,4 +21,4 @@ if [[ "${1:-}" == --interactive ]]; then
     exec python -m agent_system.environments.env_package.ecommercebench "$@"
 fi
 
-exec bash "$(dirname "$0")/run_single_gpu.sh" ecommercebench "$@"
+exec bash "$(dirname "$0")/run_single_gpu.sh" ecommercebench 0_8b "$@"

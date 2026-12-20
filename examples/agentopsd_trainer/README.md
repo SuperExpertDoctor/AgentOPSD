@@ -1,6 +1,6 @@
-# Qwen3.5-0.8B on one GPU
+# Qwen3 and Qwen3.5 on one GPU
 
-The `run_*_0_8b.sh` scripts use Transformers, PEFT and the repository's
+The single-GPU launchers use Transformers, PEFT and the repository's
 signed token-level OPSD advantages. They do not start Ray, vLLM or a
 separate teacher server. The same trainable policy is evaluated with skill
 context for the teacher and without it for the student. The KL reference
@@ -11,6 +11,20 @@ and the current observation in the user message. Skills only enter the
 teacher's system message. Only sampled response tokens contribute to loss.
 
 ## Preflight and launch
+
+ALFWorld, WebShop and Search each have matching `run_<task>_<size>.sh` and
+`eval_<task>_<size>.sh` scripts. Store each model and tokenizer together
+in its own directory under `$AGENTOPSD_ROOT/weights`.
+
+| Size | Model directory | WebShop training script |
+| --- | --- | --- |
+| `0_8b` | `Qwen3.5-0.8B` | `run_webshop_0_8b.sh` |
+| `1_7b` | `Qwen3-1.7B` | `run_webshop_1_7b.sh` |
+| `2b` | `Qwen3.5-2B` | `run_webshop_2b.sh` |
+
+Use the corresponding suffix when overriding `MODEL_PATH`. The local
+Transformers configuration selects the decoder architecture. LoRA targets
+only text decoder layers, including linear attention where present.
 
 From the project root on the training server:
 
@@ -26,10 +40,10 @@ bash examples/agentopsd_trainer/run_ecommercebench_0_8b.sh --preflight
 Preflight hides CUDA and checks grouped reset and real environment steps.
 It does not load the model, train, or establish that a GPU is available.
 By default the launcher uses `$AGENTOPSD_ROOT/conda/envs/agentopsd`,
-`$AGENTOPSD_ROOT/weights/Qwen3.5-0.8B` and device 0. Override these with
+the selected weights and device 0. Override these with
 `AGENTOPSD_PYTHON_ENV`, `MODEL_PATH` and `CUDA_VISIBLE_DEVICES`.
-TensorBoard events go to `${TENSORBOARD_DIR:-$HOME/tf-logs}/<env>_0_8b/<run>`.
-Checkpoints and metrics stay under the project's `checkpoints` directory.
+TensorBoard events go to `${TENSORBOARD_DIR:-$HOME/tf-logs}/<env>_<size>/<run>`.
+Checkpoints and metrics go to `checkpoints/<env>_<size>/<run>` in the project.
 The launcher keeps temporary files and runtime caches under
 `$AGENTOPSD_ROOT/tmp` and `$AGENTOPSD_ROOT/cache` unless overridden.
 On AutoDL check `readlink -f /root/autodl-fs` before copying anything:
@@ -86,16 +100,18 @@ ALFWorld uses 16 tasks with 8 trajectories each, up to 50 turns per
 trajectory. TextWorld runs 128 independent workers. Each seeded game draw
 is repeated across one group. ALFWorld's native `dqn` environment setting
 omits the unused DAgger expert; it does not change the OPSD learner.
-The policy samples up to 128 actions at once and processes up to 128
-turns per learner microbatch. The update includes all turns, including
+The policy samples up to 128 actions at once. Learner microbatches contain
+up to 128 turns for 0.8B and 64 for 1.7B and 2B. The update includes all turns, including
 the last partial microbatch, and uses a single global response-token mean.
 `valid_action_ratio` measures action format. `admissible_action_ratio`
 measures projected commands present in the preceding state's legal list.
 Only the format check contributes to the existing invalid-action penalty.
 
-WebShop starts 24 goals with 8 independent sessions each. Live slots are
-batched by action type and prompt length, up to 192 per forward pass.
-The learner processes up to 48 turns per microbatch.
+WebShop groups live sessions by action type and prompt length. At 0.8B it
+uses 24 goals with 8 sessions each, up to 192 decisions per rollout forward
+and 48 turns per learner microbatch. The 1.7B and 2B launchers start with
+32 goals, 8 sessions each, up to 256 decisions per forward and 64 turns per
+microbatch. Each update still covers every active turn from the whole rollout.
 
 For both tasks, `ROLLOUT_BATCH_SIZE` defaults to `BATCH_SIZE * GROUP_SIZE`.
 `MICRO_BATCH_SIZE` controls gradient accumulation, not the number of goals.
@@ -141,7 +157,7 @@ bash examples/agentopsd_trainer/eval_webshop_0_8b.sh
 bash examples/agentopsd_trainer/eval_search_0_8b.sh
 ```
 
-Each launcher selects the latest completed run with an adapter at its
+Each launcher selects the latest completed run for the task and model size with an adapter at its
 configured final update. Set `CHECKPOINT` to select another checkpoint.
 Keep the run configuration and WebShop training logs with the checkpoints.
 Override parallelism with `EVAL_BATCH_SIZE`. For a short test use
@@ -162,7 +178,7 @@ for action validity and admissibility, which are per active decision.
   by source. The clean subset keeps the first occurrence of each question
   absent from train after lowercasing and collapsing whitespace.
 
-`outputs/evaluation/<task>_0_8b/<run>/` holds evaluation settings, per-split
+`outputs/evaluation/<task>_<size>/<run>/` holds evaluation settings, per-split
 paired batch results and final `summary.json` files. Score deltas are adapter
 minus base. The paired standard error uses sample standard deviation divided
 by the square root of the episode count. TensorBoard uses
