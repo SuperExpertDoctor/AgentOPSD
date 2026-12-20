@@ -19,6 +19,7 @@ class WebshopBatch:
     def __init__(self, factory, args):
         self.args = args
         self.rng = random.Random(args.seed)
+        self.goal_ids = None
         self.slots = []
         for _ in range(args.batch_size * args.group_size):
             server = copy.copy(self.slots[0].server) if self.slots else None
@@ -65,10 +66,13 @@ class WebshopBatch:
         return self.project(actions, [1] * len(texts))
 
     def reset(self):
-        groups = self.rng.sample(range(500, len(self.slots[0].server.goals)), self.args.batch_size)
+        groups = self.goal_ids
+        if groups is None:
+            groups = self.rng.sample(range(500, len(self.slots[0].server.goals)), self.args.batch_size)
+        size = len(groups) * self.args.group_size
         self.obs, self.infos = [], []
-        self.done = [False] * len(self.slots)
-        for i, env in enumerate(self.slots):
+        self.done = [False] * size
+        for i, env in enumerate(self.slots[:size]):
             env.server.user_sessions.clear()
             obs, _ = env.reset(session=groups[i // self.args.group_size])
             self.obs.append(obs)
@@ -88,8 +92,8 @@ class WebshopBatch:
         return actions, valid
 
     def step(self, actions):
-        rewards = [0.0] * len(self.slots)
-        for i, (env, action) in enumerate(zip(self.slots, actions, strict=True)):
+        rewards = [0.0] * len(self.done)
+        for i, (env, action) in enumerate(zip(self.slots[:len(self.done)], actions, strict=True)):
             if self.done[i] or not action:
                 continue
             obs, score, done, _ = env.step(action)
@@ -105,7 +109,7 @@ class WebshopBatch:
 
 
 class AlfworldBatch:
-    def __init__(self, args):
+    def __init__(self, args, split="train"):
         import yaml
         from alfworld.agents.environment.alfred_tw_env import AlfredTWEnv
 
@@ -114,10 +118,15 @@ class AlfworldBatch:
         # OPSD uses skills, not expert plans. Use the native reward-only wrapper.
         config["general"]["training_method"] = "dqn"
         config["rl"]["training"]["max_nb_steps_per_episode"] = args.max_steps
-        base = AlfredTWEnv(config, train_eval="train")
+        base = AlfredTWEnv(config, train_eval=split)
         if not base.num_games:
             raise RuntimeError("No ALFWorld games found. Check ALFWORLD_DATA.")
-        self.env = base.init_env(batch_size=args.batch_size * args.group_size)
+        self.base = base
+        self.size = args.batch_size * args.group_size
+        if split != "train":
+            self.games = sorted(base.game_files)
+            self.size = min(len(self.games), self.size)
+        self.env = base.init_env(batch_size=self.size)
         self.env.seed(args.seed)
         # TextWorld consumes one game file per parallel worker at reset.
         # Repeat each seeded draw for adjacent, independently evolving GRPO slots.
@@ -125,6 +134,15 @@ class AlfworldBatch:
         self.env._gamefiles_iterator = chain.from_iterable(
             repeat(game, args.group_size) for game in games
         )
+
+    def select_games(self, indices):
+        # TextWorld consumes exactly one game per worker, including a short tail.
+        if len(indices) != self.size:
+            self.env.close()
+            self.size = len(indices)
+            self.env = self.base.init_env(batch_size=self.size)
+        self.selected = [self.games[i] for i in indices]
+        self.env._gamefiles_iterator = iter(self.selected)
 
     @property
     def get_admissible_commands(self):
@@ -136,6 +154,8 @@ class AlfworldBatch:
 
     def reset(self):
         obs, infos = self.env.reset()
+        if hasattr(self, "selected") and list(infos["extra.gamefile"]) != self.selected:
+            raise RuntimeError("ALFWorld loaded a different game than requested")
         self.commands = infos["admissible_commands"]
         self.done = [False] * len(obs)
         return list(obs), None, self._slot_infos(infos)
@@ -161,6 +181,12 @@ class ManagedBatch:
         self.manager = manager
 
     def reset(self, kwargs=None):
+        if kwargs and "indices" in kwargs:
+            batch = self.manager.envs
+            if isinstance(batch, AlfworldBatch):
+                batch.select_games(kwargs["indices"])
+            else:
+                batch.goal_ids = kwargs["indices"]
         return self.manager.reset(kwargs)
 
     def step(self, actions):
@@ -170,7 +196,7 @@ class ManagedBatch:
         self.manager.envs.close()
 
 
-def make_env(args):
+def make_env(args, *, split="train"):
     if args.env in ("commerceagentbench", "ecommercebench"):
         if args.env == "ecommercebench":
             from agent_system.environments.env_package.ecommercebench import make_manager
@@ -198,5 +224,5 @@ def make_env(args):
         from agent_system.environments.env_package.alfworld import alfworld_projection
 
         project = partial(alfworld_projection, require_thinking=False)
-        return ManagedBatch(AlfWorldEnvironmentManager(AlfworldBatch(args), project, config))
+        return ManagedBatch(AlfWorldEnvironmentManager(AlfworldBatch(args, split), project, config))
     raise ValueError(f"Unsupported environment: {args.env}")

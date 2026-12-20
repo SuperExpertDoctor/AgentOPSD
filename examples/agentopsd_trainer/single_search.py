@@ -43,9 +43,9 @@ def _document_text(anchor):
 
 
 class _SingleSearch(SearchEnvironmentManager):
-    def __init__(self, args, questions, config):
+    def __init__(self, args, questions, config, *, is_train):
         envs = build_search_envs(
-            seed=args.seed, env_num=args.batch_size, group_n=args.group_size, is_train=True, env_config=config.env
+            seed=args.seed, env_num=args.batch_size, group_n=args.group_size, is_train=is_train, env_config=config.env
         )
         super().__init__(envs, _project_lines, config)
         self._questions = questions
@@ -53,23 +53,27 @@ class _SingleSearch(SearchEnvironmentManager):
         self._rng = random.Random(args.seed)
         self._batch_size = args.batch_size
         self._group_size = args.group_size
-        self._preflight = args.preflight
+        self._require_docs = args.preflight or not is_train
 
-    def reset(self, kwargs=None):
-        rows = []
+    def _train_indices(self):
         for _ in range(self._batch_size):
             if not self._indices:
                 self._indices = list(range(len(self._questions)))
                 self._rng.shuffle(self._indices)
-            index = self._indices.pop()
+            yield self._indices.pop()
+
+    def reset(self, kwargs=None):
+        indices = self._train_indices() if self.envs.is_train else kwargs["indices"]
+        rows = []
+        for index in indices:
             row = self._questions[index].as_py()
             if not isinstance(row, dict) or not isinstance(row.get("question"), str) or not row["question"].strip():
-                raise ValueError(f"Invalid env_kwargs.question at SEARCH_TRAIN_DATA row {index}")
+                raise ValueError(f"Invalid env_kwargs.question at Search row {index}")
             # The preprocessing script also accepts a list of golden answers.
             truth = row.get("ground_truth")
             target = truth.get("target") if isinstance(truth, dict) else truth
             if not target or not isinstance(target, (str, list)):
-                raise ValueError(f"Invalid env_kwargs.ground_truth at SEARCH_TRAIN_DATA row {index}")
+                raise ValueError(f"Invalid env_kwargs.ground_truth at Search row {index}")
             row["ground_truth"] = {"target": target}
             rows.extend(row.copy() for _ in range(self._group_size))
         self._requests = 0
@@ -124,8 +128,9 @@ class _SingleSearch(SearchEnvironmentManager):
                 if self.memory[i][-1]["information"]:
                     self._doc_count += 1
                     self._retrieved.add(i)
-                elif self._preflight:
-                    raise RuntimeError("Search preflight returned no documents; check SEARCH_URL and the retriever")
+                    info["retrieved"] = True
+                elif self._require_docs:
+                    raise RuntimeError("Search returned no documents; check SEARCH_URL and the retriever")
             elif info["won"] and i in self._retrieved:
                 self._correct.add(i)
         return observations, rewards, dones, infos
@@ -140,15 +145,17 @@ class _SingleSearch(SearchEnvironmentManager):
         }
 
 
-def make_search(args):
-    path = os.environ.get("SEARCH_TRAIN_DATA")
-    if not path:
-        raise ValueError("Set SEARCH_TRAIN_DATA to a processed Search-R1 training parquet containing env_kwargs")
+def make_search(args, *, questions=None):
+    is_train = questions is None
+    if is_train:
+        path = os.environ.get("SEARCH_TRAIN_DATA")
+        if not path:
+            raise ValueError("Set SEARCH_TRAIN_DATA to a processed Search-R1 training parquet containing env_kwargs")
+        questions = pq.read_table(Path(path).expanduser(), columns=["env_kwargs"])["env_kwargs"]
     if args.preflight and args.max_steps < 2:
         raise ValueError("Search preflight needs --max-steps >= 2 because the final turn does not call the retriever")
-    questions = pq.read_table(Path(path).expanduser(), columns=["env_kwargs"])["env_kwargs"]
     if not len(questions):
-        raise ValueError("SEARCH_TRAIN_DATA contains no questions")
+        raise ValueError("Search dataset contains no questions")
     config = OmegaConf.create({
         "env": {
             "max_steps": args.max_steps,
@@ -161,4 +168,4 @@ def make_search(args):
             },
         }
     })
-    return _SingleSearch(args, questions, config)
+    return _SingleSearch(args, questions, config, is_train=is_train)

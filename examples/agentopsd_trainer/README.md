@@ -128,3 +128,44 @@ additional ones. Older adapter-only checkpoints restore the update number
 but start a fresh AdamW. Neither path restores environment or RNG state.
 Pass `--adapter /path/to/checkpoint-N` to start a new run from an adapter.
 This resets AdamW, RNG and update numbering; it is not a full-state resume.
+
+## Paired evaluation on one GPU
+
+Use the training environment and dataset setup. From the repository root, run
+the entry point for each task. Search requires a working retrieval service
+at `SEARCH_URL` and both processed parquet files in `SEARCH_DATA`.
+
+```bash
+bash examples/agentopsd_trainer/eval_alfworld_0_8b.sh
+bash examples/agentopsd_trainer/eval_webshop_0_8b.sh
+bash examples/agentopsd_trainer/eval_search_0_8b.sh
+```
+
+Each launcher selects the latest completed run with an adapter at its
+configured final update. Set `CHECKPOINT` to select another checkpoint.
+Keep the run configuration and WebShop training logs with the checkpoints.
+Override parallelism with `EVAL_BATCH_SIZE`. For a short test use
+`EVAL_RUN=smoke bash examples/agentopsd_trainer/eval_search_0_8b.sh --limit 4`.
+
+The frozen adapter and its base model each attempt every selected case once
+using greedy student decoding, the training chat template and the same step
+and token budgets. Teacher skills are excluded. Rates are per episode except
+for action validity and admissibility, which are per active decision.
+
+- ALFWorld reports success for seen and unseen evaluation games separately
+  and by task type. A win has score 1.
+- WebShop uses synthetic goals 0 through 499 with seed 42. It reports mean
+  native reward, positive purchase rate and perfect purchase rate (success).
+  The clean subset excludes catalogue goal positions sampled in training,
+  reconstructed from seeds and logged draws across resumed runs.
+- Search scores every test row by native exact match and reports breakdowns
+  by source. The clean subset keeps the first occurrence of each question
+  absent from train after lowercasing and collapsing whitespace.
+
+`outputs/evaluation/<task>_0_8b/<run>/` holds evaluation settings, per-split
+paired batch results and final `summary.json` files. Score deltas are adapter
+minus base. The paired standard error uses sample standard deviation divided
+by the square root of the episode count. TensorBoard uses
+`$TENSORBOARD_DIR/evaluation` (default `~/tf-logs/evaluation`) with completed
+episode pairs on the horizontal axis. Rerun the same command to reuse complete
+batches. Set a new `EVAL_RUN` when changing the inputs or settings.

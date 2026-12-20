@@ -77,10 +77,10 @@ def load_skills(args):
     return SkillProvider(str(ROOT / "skills" / args.env), skill_all=False)
 
 
-def reset(args, env):
-    obs, infos = env.reset(kwargs={})
+def reset(args, env, *, indices=None):
+    obs, infos = env.reset(kwargs={} if indices is None else {"indices": indices})
     texts = obs["text"]
-    size = args.batch_size * args.group_size
+    size = args.batch_size * args.group_size if indices is None else len(indices)
     if len(texts) != size or len(infos) != size or not all(isinstance(t, str) and t for t in texts):
         raise RuntimeError(f"Expected {size} non-empty observations and info records")
     if any(texts[i] != texts[i - i % args.group_size] for i in range(size)):
@@ -130,6 +130,7 @@ class Turn:
     valid: bool
     candidates: list[int] | None = None
     admissible: bool = False
+    retrieved: bool = False
 
 
 SYSTEM_PROMPTS = {
@@ -159,19 +160,25 @@ def qwen_prompt(tokenizer, system, text):
 
 
 def prompts(tokenizer, skills, text, info, limit, system):
+    student = qwen_prompt(tokenizer, system, text)
+    head = limit // 3
+    tail = limit - head
+    if skills is None:
+        # Evaluation only needs the student-visible context.
+        if len(student) > limit:
+            student = student[:head] + student[-tail:]
+        return student, []
+
     gamefile = info.get("extra.gamefile")
     if gamefile:
         skill = skills.get_privileged_info(str(gamefile))
     else:
         skill = skills.get_privileged_info_from_data_source(info.get("data_source", "text"), text)
     # Both policies see the same observation. Only the teacher receives skill context.
-    student = qwen_prompt(tokenizer, system, text)
     teacher = qwen_prompt(tokenizer, f"[Privileged Skill Information]\n{skill}\n\n{system}", text)
     if len(student) > limit:
         # Remove the same middle span of the observation from both prompts.
         extra = len(teacher) - len(student)
-        head = limit // 3
-        tail = limit - head
         student = student[:head] + student[-tail:]
         teacher = teacher[:extra + head] + teacher[-tail:]
     return student, teacher
@@ -212,15 +219,19 @@ def choice_logits(model, prompts, candidates, pad_id, temperature):
     return labels, logits.masked_fill(~valid.bool(), -torch.inf)
 
 
-def generate_batch(args, model, prompts, pad_id, stops, candidates=None):
+def generate_batch(args, model, prompts, pad_id, stops, candidates=None, *, greedy=False):
     if candidates is not None:
         labels, logits = choice_logits(model, prompts, candidates, pad_id, args.temperature)
-        index = torch.multinomial(logits.softmax(dim=-1), 1)
+        if greedy:
+            index = logits.argmax(dim=-1, keepdim=True)
+        else:
+            index = torch.multinomial(logits.softmax(dim=-1), 1)
         return labels.gather(1, index).tolist()
     ids, mask = padded(prompts, pad_id, next(model.parameters()).device, left=True)
+    sampling = {} if greedy else dict(temperature=args.temperature, top_k=0, top_p=1.0)
     output = model.generate(
         input_ids=ids, attention_mask=mask, max_new_tokens=args.max_new_tokens,
-        do_sample=True, temperature=args.temperature, top_k=0, top_p=1.0, repetition_penalty=1.0,
+        do_sample=not greedy, repetition_penalty=1.0, **sampling,
         pad_token_id=pad_id, eos_token_id=sorted(stops), use_cache=True, logits_to_keep=1,
     )
     return output[:, ids.shape[1]:].tolist()
@@ -236,9 +247,9 @@ def recover_oom(phase, batch_size):
 
 
 @torch.no_grad()
-def rollout(args, env, model, tokenizer, skills):
+def rollout(args, env, model, tokenizer, skills, *, greedy=False, indices=None):
     model.eval()
-    obs, infos = reset(args, env)
+    obs, infos = reset(args, env, indices=indices)
     size = len(infos)
     returns = [0.0] * size
     active = list(range(size))
@@ -277,7 +288,8 @@ def rollout(args, env, model, tokenizer, skills):
             candidates = [choices[i] for i in slots] if finite else None
             try:
                 generated = generate_batch(
-                    args, model, [contexts[i][0] for i in slots], tokenizer.pad_token_id, stops, candidates
+                    args, model, [contexts[i][0] for i in slots], tokenizer.pad_token_id, stops, candidates,
+                    greedy=greedy,
                 )
             except torch.cuda.OutOfMemoryError:
                 if len(slots) == 1:
@@ -301,6 +313,8 @@ def rollout(args, env, model, tokenizer, skills):
             pending[i].valid = bool(step_infos[i]["is_action_valid"])
             if args.env == "alfworld":
                 pending[i].admissible = step_infos[i]["is_action_admissible"]
+            elif args.env == "search":
+                pending[i].retrieved = step_infos[i].get("retrieved", False)
             rows.append(pending[i])
             infos[i] = {**infos[i], "choice_labels": None, **step_infos[i]}
         active = [i for i in active if not dones[i]]
@@ -468,7 +482,7 @@ def wait_for_gpu(path):
         time.sleep(0.5)
 
 
-def load_policy(args):
+def load_policy(args, *, training=True):
     from peft import LoraConfig, PeftModel, TaskType, get_peft_model
     from transformers import AutoTokenizer, Qwen3_5ForConditionalGeneration
 
@@ -481,7 +495,7 @@ def load_policy(args):
     adapter = args.resume_from or args.adapter
     if adapter is not None:
         model = PeftModel.from_pretrained(
-            base, str(adapter), is_trainable=True, torch_device="cpu", local_files_only=True,
+            base, str(adapter), is_trainable=training, torch_device="cpu", local_files_only=True,
         )
     else:
         config = LoraConfig(
@@ -490,8 +504,11 @@ def load_policy(args):
                                        r"mlp\.(gate|up|down)_proj|linear_attn\.(in_proj_qkv|out_proj))",
         )
         model = get_peft_model(base, config)
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    model.print_trainable_parameters()
+    if training:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+        model.print_trainable_parameters()
+    else:
+        model.requires_grad_(False).eval()
     wait_for_gpu(args.wait_for_gpu_file)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A visible BF16 CUDA device is required; use --preflight for CPU environment checks")
