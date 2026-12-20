@@ -1,7 +1,8 @@
 # Qwen3 and Qwen3.5 on one GPU
 
 The single-GPU launchers use Transformers, PEFT and the repository's
-signed token-level OPSD advantages. They do not start Ray, vLLM or a
+signed OPSD advantages. ALFWorld defaults to turn-level credit. WebShop and
+Search default to token-level credit. These scripts run without Ray, vLLM or a
 separate teacher server. The same trainable policy is evaluated with skill
 context for the teacher and without it for the student. The KL reference
 is the frozen base model. Existing 3B/7B scripts keep their own runtime.
@@ -130,6 +131,16 @@ an external service. Inspect `$out/metrics.jsonl` after the first update.
 
 ## Batch sizes and checkpoints
 
+Each training script specifies its own OPSD settings. The default GRPO
+advantage is scaled by the signed belief multiplier. Set GRANULARITY to
+turn or token. V0_PRIOR, MULT_LAMBDA, MULT_BAND, BELIEF_MULT, SIGNED,
+SKILLS_DIR and SKILL_ALL control belief updates and teacher context.
+Turn credit uses the complete ordered trajectory before gradient accumulation.
+Single-GPU runs use one AdamW update per rollout. USE_KL_LOSS controls the
+reference term. KL_LOSS_TYPE defaults to low_var_kl. KL_COEF defaults to 0.01
+for ALFWorld and WebShop and 0.001 for Search. To continue an existing
+experiment, preserve its coefficient and granularity as environment overrides.
+
 ALFWorld uses 16 tasks with 8 trajectories each, up to 50 turns per
 trajectory. TextWorld runs 128 independent workers. Each seeded game draw
 is repeated across one group. ALFWorld's native `dqn` environment setting
@@ -156,7 +167,7 @@ gradients first; optimizer steps are not replayed. Zero-gradient batches
 do not advance the update counter.
 
 Search pages ask for a query directly. Product pages sample among legal
-click labels, excluding the no-op Search button. A one-token click has zero
+click labels, excluding the no-op Search button. In token mode a one-token click has zero
 within-turn variance, so its signed OPSD multiplier is exactly one; only
 the sequence advantage and KL are needed. Multi-token queries still use
 the privileged teacher. `teacher_delta_abs_mean` is averaged over the

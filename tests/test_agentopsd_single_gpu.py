@@ -65,7 +65,7 @@ def test_signed_belief_mult_recurses_and_masks_padding():
     teacher = torch.tensor([[2.0, -1.0, 1.0, 10.0]] * 2)
     mask = torch.tensor([[1, 1, 1, 0]] * 2, dtype=torch.bool)
     seq = torch.tensor([1.0, -1.0])
-    advantage = train.token_advantages(student, teacher, mask, seq, seq)
+    advantage = train.token_advantages(train.parse_args(["--env", "webshop", "--preflight"]), student, teacher, mask, seq, seq)
     beliefs = torch.tensor([0.0, 2.0, 1.0, 2.0]).sigmoid()
     increments = beliefs.diff()
     z = (increments - increments.mean()) / ((increments.var(unbiased=False) + 1e-6).sqrt() + 1e-6)
@@ -73,12 +73,53 @@ def test_signed_belief_mult_recurses_and_masks_padding():
     assert not advantage.requires_grad and advantage[:, -1].count_nonzero() == 0
 
 
+def test_turn_credit_respects_episode_order_across_microbatches():
+    args = train.parse_args([
+        "--env", "alfworld", "--preflight", "--granularity", "turn",
+        "--mult-lambda", "0.7", "--v0-prior", "0.3",
+    ])
+    model = ToyPolicy()
+    rows = [
+        train.Turn(0, [1], [3, 4], [2, 3], True),
+        train.Turn(1, [1, 2], [1], [6], True),
+        train.Turn(0, [2, 2], [1], [5], True),
+        train.Turn(1, [2], [4], [3, 6], True),
+    ]
+    scores, seq = train.group_advantages(rows, [1, 0], 2, 0.1)
+    response, mask = train.padded([r.response for r in rows], 0, "cpu")
+    student, teacher = [
+        train.log_probs(model, prompts, response, mask, 0, args.temperature)
+        for prompts in ([r.prompt for r in rows], [r.teacher for r in rows])
+    ]
+    expected = train.compute_opsd_turn_advantage(
+        token_level_rewards=scores[:, None] * mask / mask.sum(1, keepdim=True),
+        student_log_probs=student,
+        teacher_log_probs=teacher,
+        response_mask=mask,
+        traj_uid=[0, 1, 0, 1],
+        turn_step=[0, 0, 1, 1],
+        seq_advantage_per_row=seq,
+        v0_prior=0.3, belief_mult=True, signed=True, mult_lambda=0.7, mult_band=0.2,
+    )
+    order = [2, 1, 3, 0]
+    actual, _ = train.turn_advantages(
+        args, model, [rows[i] for i in order], [slice(0, 3), slice(3, 4)],
+        scores[order], seq[order], order, 0,
+    )
+    torch.testing.assert_close(actual * mask[order], expected[order])
+    assert not torch.allclose(actual[:, 0], seq[order])
+    metrics = train.update(
+        args, model, torch.optim.SGD(model.parameters(), lr=0.01), rows, [1, 0], 0
+    )
+    assert metrics["teacher_tokens"] == 6 and metrics["grad_norm"] > 0
+
+
 def test_single_token_clicks_have_identical_advantages_for_any_teacher():
     seq = torch.tensor([1.2, -0.4, 0.0])
     student = torch.tensor([[-0.03], [-0.7], [-3.0]])
     teacher = torch.tensor([[-10.0], [-0.01], [-3.0]])
     mask = torch.ones_like(student)
-    actual = train.token_advantages(student, teacher, mask, torch.tensor([1.0, 0.3, 0.0]), seq)
+    actual = train.token_advantages(train.parse_args(["--env", "webshop", "--preflight"]), student, teacher, mask, torch.tensor([1.0, 0.3, 0.0]), seq)
     torch.testing.assert_close(actual, seq[:, None], rtol=0, atol=0)
 
 
@@ -597,6 +638,37 @@ def test_choice_log_probs_renormalize_for_current_teacher_and_reference():
             assert model.adapter.grad.abs() > 0
 
 
+@pytest.mark.parametrize("greedy", [False, True])
+def test_choice_recomputes_nonfinite_row_without_padding(monkeypatch, greedy):
+    args = train.parse_args(["--env", "webshop", "--preflight"])
+    model = ToyPolicy()
+    original = model.forward
+
+    def forward(**kwargs):
+        result = original(**kwargs)
+        if len(kwargs["input_ids"]) > 1:
+            result.logits[1, :, 4] = float("nan")
+        return result
+
+    monkeypatch.setattr(model, "forward", forward)
+    with torch.no_grad():
+        actions = train.generate_batch(
+            args, model, [[1, 2], [3]], 0, set(), [[2, 3], [4]], greedy=greedy
+        )
+    assert actions[0][0] in {2, 3}
+    assert actions[1] == [4]
+    assert model.calls[-1][-1] == [[3]]
+
+
+def test_choice_rejects_persistent_nonfinite_logits(monkeypatch):
+    model = ToyPolicy()
+    with torch.no_grad():
+        model.adapter.fill_(float("inf"))
+    args = train.parse_args(["--env", "webshop", "--preflight"])
+    with pytest.raises(FloatingPointError, match="choice"):
+        train.generate_batch(args, model, [[2]], 0, set(), [[3, 4]])
+
+
 def test_choice_oom_retries_without_falling_back_to_unrestricted_generation(tmp_path, monkeypatch):
     args = train.parse_args(["--env", "webshop", "--model", "toy", "--output-dir", str(tmp_path),
                              "--batch-size", "1", "--group-size", "2"])
@@ -653,6 +725,21 @@ def test_task_launchers_keep_weights_checkpoints_and_events_together(tmp_path, t
             assert Path(flags[flags.index(key) + 1]).parent.name == prefix
         if command == "run":
             args = train.parse_args(flags[2:])
+            assert args.granularity == ("turn" if task == "alfworld" else "token")
+            assert args.belief_mult and args.signed and not args.skill_all
+            assert args.v0_prior == args.mult_lambda == 0.5
+            assert args.mult_band == 0.2
+            assert args.skills_dir == Path("skills") / task
+            assert args.gradient_checkpointing and args.max_grad_norm == 1.0
+            assert args.lora_alpha == 2 * args.lora_rank
+            assert args.kl_coef == (0.001 if task == "search" else 0.01)
+            for option in (
+                "--granularity", "--v0-prior", "--mult-lambda", "--mult-band",
+                "--signed", "--belief-mult", "--skill-all", "--skills-dir",
+                "--weight-decay", "--max-grad-norm", "--gradient-checkpointing",
+                "--lora-alpha", "--use-kl-loss", "--kl-loss-type",
+            ):
+                assert option in flags and option in source
             assert "--invalid-action-penalty" in flags
             assert args.invalid_action_penalty == (0.0 if task == "search" else 0.1)
             assert model in source
